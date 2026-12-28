@@ -2600,7 +2600,7 @@
             const winnerHeadingEl = document.getElementById('vep-display-winner-heading');
             if (winnerHeadingEl) {
                 winnerHeadingEl.textContent = (competition.title || '')
-                    + (winnerCount > 1 ? ' – ' + (dI18n.sharedFirstPlace || 'Shared first place') : '');
+                    + (competition.shared_first_place ? ' – ' + (dI18n.sharedFirstPlace || 'Shared first place') : '');
                 winnerHeadingEl.style.display = '';
             }
             const compHeadingEl = document.getElementById('vep-display-competitions-heading');

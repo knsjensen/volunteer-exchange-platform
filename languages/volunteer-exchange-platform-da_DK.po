@@ -2313,6 +2313,26 @@ msgid "Shared first place"
 msgstr "Delt førsteplads"
 
 #: src/Admin/CompetitionsPage.php
+msgid "Who wins"
+msgstr "Hvem vinder"
+
+#: src/Admin/CompetitionsPage.php
+msgid "Both participants in the agreement"
+msgstr "Begge deltagere i aftalen"
+
+#: src/Admin/CompetitionsPage.php
+msgid "Only the participant who initiated the agreement"
+msgstr "Kun den deltager, der tog initiativet"
+
+#: src/Admin/CompetitionsPage.php
+msgid "Applies when the winner is automatic. Remember to adjust the description above, as it is shown on the display."
+msgstr "Gælder, når vinderen findes automatisk. Husk at tilpasse beskrivelsen ovenfor, da den vises på skærmen."
+
+#: src/Admin/CompetitionsPage.php
+msgid "Winners:"
+msgstr "Vindere:"
+
+#: src/Admin/CompetitionsPage.php
 msgid "Shared first place:"
 msgstr "Delt førsteplads:"
 

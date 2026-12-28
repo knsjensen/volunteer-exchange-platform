@@ -502,6 +502,19 @@ class CompetitionsPage {
                         </td>
                     </tr>
                     <?php endif; ?>
+                    <?php if ( in_array( $competition->type, CompetitionService::AGREEMENT_TYPES, true ) ) : ?>
+                    <?php $initiator_only = $this->competition_service->is_initiator_only( $competition ); ?>
+                    <tr>
+                        <th scope="row"><label for="agreement_winners"><?php esc_html_e( 'Who wins', 'volunteer-exchange-platform' ); ?></label></th>
+                        <td>
+                            <select name="agreement_winners" id="agreement_winners" class="regular-text">
+                                <option value="both" <?php selected( ! $initiator_only ); ?>><?php esc_html_e( 'Both participants in the agreement', 'volunteer-exchange-platform' ); ?></option>
+                                <option value="initiator" <?php selected( $initiator_only ); ?>><?php esc_html_e( 'Only the participant who initiated the agreement', 'volunteer-exchange-platform' ); ?></option>
+                            </select>
+                            <p class="description"><?php esc_html_e( 'Applies when the winner is automatic. Remember to adjust the description above, as it is shown on the display.', 'volunteer-exchange-platform' ); ?></p>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
                     <tr id="vep-winner-dropdown-row" <?php echo ( 'custom' === $competition->type && ( $competition->winner_input_type ?? 'dropdown' ) === 'text' ) ? 'style="display:none"' : ''; ?>>
                         <th scope="row"><label for="winner_id"><?php esc_html_e( 'Winner', 'volunteer-exchange-platform' ); ?></label></th>
                         <td>
@@ -604,15 +617,22 @@ class CompetitionsPage {
         }
 
         if ( $competition_id > 0 ) {
-            $updated = $this->competition_service->update_competition(
-                $competition_id,
-                array(
-                    'title'             => $title,
-                    'description'       => $description,
-                    'winner_input_type' => $winner_input_type,
-                    'is_active'         => $is_active,
-                )
+            $update_data = array(
+                'title'             => $title,
+                'description'       => $description,
+                'winner_input_type' => $winner_input_type,
+                'is_active'         => $is_active,
             );
+
+            // Only present for competitions won by the participants of one agreement.
+            $initiator_only_changed = false;
+            if ( isset( $_POST['agreement_winners'] ) ) {
+                $update_data['initiator_only'] = 'initiator' === sanitize_key( wp_unslash( $_POST['agreement_winners'] ) );
+                $current                       = ( new \VolunteerExchangePlatform\Database\CompetitionRepository() )->get_by_id( $competition_id );
+                $initiator_only_changed        = $current && $this->competition_service->is_initiator_only( $current ) !== $update_data['initiator_only'];
+            }
+
+            $updated = $this->competition_service->update_competition( $competition_id, $update_data );
 
             if ( $updated ) {
                 if ( 'text' === $winner_input_type ) {
@@ -620,6 +640,8 @@ class CompetitionsPage {
                 } elseif ( $winner_id > 0 || ! $this->competition_service->has_automatic_winner( $competition_id, $active_event->id ) ) {
                     // "Automatic" with an automatic winner in place: leave it alone.
                     $this->competition_service->set_winner( $competition_id, $winner_id > 0 ? $winner_id : null, $active_event->id );
+                } elseif ( $initiator_only_changed ) {
+                    $this->competition_service->refresh_automatic_winner( $competition_id, $active_event->id );
                 }
             }
 
@@ -743,9 +765,13 @@ class CompetitionsPage {
             return '<em>' . esc_html__( 'No winner set', 'volunteer-exchange-platform' ) . '</em>';
         }
 
-        $label = count( $competition->winner_ids ) > 1
-            ? __( 'Shared first place:', 'volunteer-exchange-platform' )
-            : __( 'Winner:', 'volunteer-exchange-platform' );
+        if ( count( $competition->winner_ids ) < 2 ) {
+            $label = __( 'Winner:', 'volunteer-exchange-platform' );
+        } elseif ( in_array( $competition->type, CompetitionService::AGREEMENT_TYPES, true ) ) {
+            $label = __( 'Winners:', 'volunteer-exchange-platform' );
+        } else {
+            $label = __( 'Shared first place:', 'volunteer-exchange-platform' );
+        }
 
         return '<strong>' . esc_html( $label ) . '</strong> ' . esc_html( $this->get_winner_names( $competition ) );
     }

@@ -48,6 +48,15 @@ switch ( $command ) {
         echo (int) $most;
         break;
 
+    case 'first': // Activates "first agreement", initiated by Anna with Bent; prints its ID.
+        $service->ensure_default_competitions();
+        $first = vep_t_competition_id( 'first_agreement' );
+        $service->set_active( $first );
+        vep_t_agreement( 1, 1, 2, '-30 min' );
+        $service->auto_select_winners_for_event( 1 );
+        echo (int) $first;
+        break;
+
     case 'option':
         update_option( $argv[2], $argv[3] );
         break;

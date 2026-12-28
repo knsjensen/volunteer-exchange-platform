@@ -205,6 +205,8 @@ class EventDisplayHandler {
                     }
                 }
             }
+            // The two participants of one agreement win together; that is not a tie.
+            $competition->shared_first_place = count( $competition->winner_names ) > 1 && ! in_array( $competition->type, CompetitionService::AGREEMENT_TYPES, true );
             $competition->winner_name = implode( "\n", $competition->winner_names );
         }
 

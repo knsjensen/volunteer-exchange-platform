@@ -70,9 +70,25 @@ $tests['cancelled agreements never count'] = function () {
     same( 2, $live['summary']['total'] );
     same( array( $p['Anna'], $p['Bent'] ), winners( 'most_agreements', $e ) );
     same( array( $p['Anna'], $p['Bent'] ), winners( 'shortest_time', $e ) );
-    same( array( $p['Anna'] ), winners( 'first_agreement', $e ) );
-    same( array( $p['Anna'] ), winners( 'last_agreement', $e ) );
+    same( array( $p['Anna'], $p['Bent'] ), winners( 'first_agreement', $e ) );
+    same( array( $p['Anna'], $p['Bent'] ), winners( 'last_agreement', $e ) );
     same( array(), winners( 'deadline_rush', $e ) );
+};
+
+$tests['agreement competitions: both participants win unless set to initiator only'] = function () {
+    $e = vep_t_event();
+    $p = vep_t_participants( $e, array( 'Anna', 'Bent' ) );
+    vep_t_competitions();
+    vep_t_agreement( $e, $p['Bent'], $p['Anna'], '-10 min -30 sec' ); // Bent initiates.
+    $service = new CompetitionService();
+    $service->update_competition( vep_t_competition_id( 'last_agreement' ), array( 'initiator_only' => true ) );
+    $service->auto_select_winners_for_event( $e );
+    same( array( $p['Bent'], $p['Anna'] ), vep_t_stored_winners( $e, 'first_agreement' ), 'initiator first' );
+    same( array( $p['Bent'], $p['Anna'] ), vep_t_stored_winners( $e, 'deadline_rush' ) );
+    same( array( $p['Bent'] ), vep_t_stored_winners( $e, 'last_agreement' ) );
+    $service->update_competition( vep_t_competition_id( 'last_agreement' ), array( 'title' => 'Renamed' ) );
+    $service->recalculate_winners_for_event( $e );
+    same( array( $p['Bent'] ), vep_t_stored_winners( $e, 'last_agreement' ), 'setting survives other edits' );
 };
 
 $tests['moving the end time recalculates automatic winners'] = function () {
@@ -96,7 +112,7 @@ $tests['moving the end time into the future removes end-of-event winners'] = fun
     ( new CompetitionService() )->auto_select_winners_for_event( $e );
     move_end( $e, '+30 min' );
     same( array(), vep_t_stored_winners( $e, 'most_agreements' ) );
-    same( array( $p['Anna'] ), vep_t_stored_winners( $e, 'first_agreement' ) );
+    same( array( $p['Anna'], $p['Bent'] ), vep_t_stored_winners( $e, 'first_agreement' ) );
 };
 
 $tests['moving the end time keeps manual winners'] = function () {

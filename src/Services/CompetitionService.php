@@ -64,6 +64,11 @@ class CompetitionService extends AbstractService {
     const RECALCULATE_GRACE_SECONDS = 1800;
 
     /**
+     * Competitions won by the participants of a single agreement.
+     */
+    const AGREEMENT_TYPES = array( 'first_agreement', 'last_agreement', 'deadline_rush' );
+
+    /**
      * Constructor
      *
      * @param CompetitionRepository|null       $competition_repository Competition repository
@@ -280,6 +285,11 @@ class CompetitionService extends AbstractService {
             $format[] = '%s';
         }
 
+        if ( isset( $data['initiator_only'] ) ) {
+            $update_data['custom_data'] = wp_json_encode( array( 'initiator_only' => (bool) $data['initiator_only'] ) );
+            $format[] = '%s';
+        }
+
         if ( isset( $data['sort_order'] ) ) {
             $update_data['sort_order'] = (int) $data['sort_order'];
             $format[] = '%d';
@@ -342,6 +352,32 @@ class CompetitionService extends AbstractService {
      */
     public function reorder_competitions( array $order_map ) {
         return $this->competition_repository->update_sort_order( $order_map );
+    }
+
+    /**
+     * Whether only the initiator wins an agreement competition (default: both participants).
+     *
+     * @param object $competition Competition object.
+     * @return bool
+     */
+    public function is_initiator_only( $competition ) {
+        $settings = ! empty( $competition->custom_data ) ? json_decode( (string) $competition->custom_data, true ) : null;
+
+        return is_array( $settings ) && ! empty( $settings['initiator_only'] );
+    }
+
+    /**
+     * Select the winner of one competition again, unless it was chosen manually.
+     *
+     * @param int $competition_id Competition ID.
+     * @param int $event_id       Event ID.
+     * @return void
+     */
+    public function refresh_automatic_winner( $competition_id, $event_id ) {
+        if ( $this->has_automatic_winner( $competition_id, $event_id ) ) {
+            $this->set_winner( $competition_id, null, $event_id );
+            $this->auto_select_winners_for_event( $event_id );
+        }
     }
 
     /**
@@ -459,7 +495,7 @@ class CompetitionService extends AbstractService {
             return array();
         }
 
-        $winner_ids = $this->get_competition_winners( $competition->type, (int) $event->id );
+        $winner_ids = $this->get_competition_winners( $competition->type, (int) $event->id, $this->is_initiator_only( $competition ) );
 
         if ( $winner_ids ) {
             $this->winner_repository->upsert( (int) $event->id, (int) $competition->id, $winner_ids[0], null, false, $winner_ids );
@@ -594,9 +630,10 @@ class CompetitionService extends AbstractService {
      *
      * @param string $type     Competition type.
      * @param int    $event_id Event ID.
-     * @return int[] Participant IDs, sorted by name when first place is shared.
+     * @param bool   $initiator_only For agreement competitions: only the initiator wins, not both participants.
+     * @return int[] Participant IDs, sorted by name when first place is shared (agreements: initiator first).
      */
-    public function get_competition_winners( $type, $event_id ) {
+    public function get_competition_winners( $type, $event_id, $initiator_only = false ) {
         $participant = null;
         $agreement   = null;
 
@@ -636,7 +673,12 @@ class CompetitionService extends AbstractService {
 
         if ( $agreement ) {
             // The initiator if available, else participant 1.
-            return array( (int) ( $agreement->initiator_id ?: $agreement->participant1_id ) );
+            $initiator = (int) ( $agreement->initiator_id ?: $agreement->participant1_id );
+            if ( $initiator_only ) {
+                return array( $initiator );
+            }
+
+            return array_values( array_unique( array( $initiator, (int) $agreement->participant1_id, (int) $agreement->participant2_id ) ) );
         }
 
         return array();

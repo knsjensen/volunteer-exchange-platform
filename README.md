@@ -179,6 +179,7 @@ volunteer-exchange-platform/
 - Skærmen holdes vågen (kræver HTTPS), og navigationsboksen bliver, når ingen skærm er forbundet
 - Visningen spørger, før den genoptages, og ændrede indstillinger slår igennem på åbne skærme
 - Delt førsteplads i "Flest aftaler" og "Korteste tid mellem aftaler" (kræver mindst to aftaler)
+- Begge deltagere vinder "Første aftale", "Dagens sidste aftale" og "Sidste øjebliks aftale"; kan ændres til kun initiativtageren under "Rediger konkurrence"
 - Annullerede aftaler tæller ikke med i tal, topliste, statistik og konkurrencer
 - Automatiske vindere genberegnes, når eventets tider ændres; manuelt valgte bevares
 - Slettede deltagere fjernes som vindere, og deltagernummeret bevares ved gengodkendelse

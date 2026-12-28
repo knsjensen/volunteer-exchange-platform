@@ -133,6 +133,28 @@ const tests = {
         check(/Anna, Bent$/.test(card), true, 'admin card: ' + card);
     },
 
+    async 'who wins an agreement competition can be chosen'(t) {
+        const id = fixture('first');
+        const s = await t.screen();
+        const heading = () => s.evaluate(() => document.getElementById('vep-display-winner-heading').textContent);
+        const choose = async value => {
+            await t.admin.goto(COMPETITIONS + '&action=edit&id=' + id);
+            check(await visible(t.admin, '#agreement_winners'), true, 'setting');
+            await t.admin.selectOption('#agreement_winners', value);
+            await t.admin.click('.vep-competition-edit-page [type=submit]');
+            await t.admin.waitForURL(/notice=success/);
+        };
+        await send(t.admin, { nav_action: 'showWinner', competition_id: id });
+        await eventually(() => showing(s), 'winner:Anna\nBent', 'both by default');
+        check(/Shared|Delt/.test(await heading()), false, 'no "shared first place" for one agreement');
+        await choose('initiator');
+        await eventually(() => showing(s), 'winner:Anna', 'initiator only', 8000);
+        await choose('both');
+        await eventually(() => showing(s), 'winner:Anna\nBent', 'both again', 8000);
+        await t.admin.goto(COMPETITIONS + '&action=edit&id=1');
+        check(await visible(t.admin, '#agreement_winners'), false, 'no setting on other competitions');
+    },
+
     async 'leaderboard gives tied participants the same medal'(t) {
         fixture('shared');
         const s = await t.screen();

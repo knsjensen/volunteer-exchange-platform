@@ -645,6 +645,26 @@ msgid "Shared first place"
 msgstr ""
 
 #: src/Admin/CompetitionsPage.php
+msgid "Who wins"
+msgstr ""
+
+#: src/Admin/CompetitionsPage.php
+msgid "Both participants in the agreement"
+msgstr ""
+
+#: src/Admin/CompetitionsPage.php
+msgid "Only the participant who initiated the agreement"
+msgstr ""
+
+#: src/Admin/CompetitionsPage.php
+msgid "Applies when the winner is automatic. Remember to adjust the description above, as it is shown on the display."
+msgstr ""
+
+#: src/Admin/CompetitionsPage.php
+msgid "Winners:"
+msgstr ""
+
+#: src/Admin/CompetitionsPage.php
 msgid "Shared first place:"
 msgstr ""
 
