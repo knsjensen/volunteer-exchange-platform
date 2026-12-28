@@ -173,6 +173,19 @@ volunteer-exchange-platform/
 
 ## Changelog
 
+### 1.2.0
+- Skærme genopretter selv forbindelsen efter netudfald og viser besked imens
+- Alle skærme viser samme vinder, også når andre vindere tilføjes eller rettes
+- Skærmen holdes vågen (kræver HTTPS), og navigationsboksen bliver, når ingen skærm er forbundet
+- Visningen spørger, før den genoptages, og ændrede indstillinger slår igennem på åbne skærme
+- Delt førsteplads i "Flest aftaler" og "Korteste tid mellem aftaler" (kræver mindst to aftaler)
+- Annullerede aftaler tæller ikke med i tal, topliste, statistik og konkurrencer
+- Automatiske vindere genberegnes, når eventets tider ændres; manuelt valgte bevares
+- Slettede deltagere fjernes som vindere, og deltagernummeret bevares ved gengodkendelse
+- Aftaleformularen virker, selvom siden er cachet
+- Op til 50 mails pr. kørsel (før 5)
+- Database: `vep_competition_winners` får kolonnerne `winner_ids` og `is_manual`. Opdateringen sker automatisk, og eksisterende vindere bevares
+
 ### 1.0.0
 - Initial release
 - Events management

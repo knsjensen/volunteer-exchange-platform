@@ -60,7 +60,9 @@ class TransactionalEmailWorker {
      * @return void
      */
     public function process_queue() {
-        $max_jobs = (int) apply_filters( 'vep_transactional_email_max_jobs_per_run', 5 );
+        $max_jobs = (int) apply_filters( 'vep_transactional_email_max_jobs_per_run', 50 );
+        // Stop well before the next one-minute run, however slow the mail provider is.
+        $deadline = microtime( true ) + (float) apply_filters( 'vep_transactional_email_time_budget', 40 );
 
         // Release jobs left in 'processing' by a crashed run before claiming new ones.
         $this->queue_repository->recover_stuck_jobs( 600 );
@@ -75,6 +77,10 @@ class TransactionalEmailWorker {
         }
 
         for ( $i = 0; $i < $max_jobs; $i++ ) {
+            if ( $i > 0 && microtime( true ) >= $deadline ) {
+                break;
+            }
+
             $job = $this->queue_repository->claim_next();
 
             if ( ! $job ) {

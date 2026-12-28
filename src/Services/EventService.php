@@ -261,12 +261,21 @@ class EventService extends AbstractService {
             return false;
         }
 
-        return $this->run_guarded(
+        $before = $this->get_by_id( $event_id );
+
+        $updated = $this->run_guarded(
             function () use ( $event_id, $normalized ) {
                 return $this->repository->update_event( (int) $event_id, $normalized );
             },
             false
         );
+
+        $after = $this->get_by_id( $event_id );
+        if ( $before && $after && ( $before->start_date !== $after->start_date || $before->end_date !== $after->end_date ) ) {
+            do_action( 'vep_event_dates_changed', (int) $event_id );
+        }
+
+        return $updated;
     }
 
     /**
@@ -338,12 +347,20 @@ class EventService extends AbstractService {
             return false;
         }
 
-        return $this->run_guarded(
+        $agreement = $this->get_agreement_by_id( $agreement_id );
+
+        $updated = $this->run_guarded(
             function () use ( $agreement_id, $data ) {
                 return $this->repository->update_agreement( (int) $agreement_id, $data ) !== false;
             },
             false
         );
+
+        if ( $updated && $agreement ) {
+            do_action( 'vep_agreement_changed', (int) $agreement->event_id );
+        }
+
+        return $updated;
     }
 
     /**
@@ -357,12 +374,20 @@ class EventService extends AbstractService {
             return false;
         }
 
-        return $this->run_guarded(
+        $agreement = $this->get_agreement_by_id( $agreement_id );
+
+        $deleted = $this->run_guarded(
             function () use ( $agreement_id ) {
                 return $this->repository->delete_agreement( (int) $agreement_id ) !== false;
             },
             false
         );
+
+        if ( $deleted && $agreement ) {
+            do_action( 'vep_agreement_changed', (int) $agreement->event_id );
+        }
+
+        return $deleted;
     }
 
     /**
@@ -709,7 +734,7 @@ class EventService extends AbstractService {
      *
      * Business rules: end_date is final (only agreements with created_at <= end_date
      * count); start_date is only a lower bound for the "first agreement" stat;
-     * agreements count regardless of status and for both participants.
+     * cancelled agreements never count; the others count for both participants.
      *
      * @param int $event_id Event ID.
      * @return array|null null on invalid input, unknown event or error.

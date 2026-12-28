@@ -2305,6 +2305,34 @@ msgid "Re-enter fullscreen"
 msgstr "Gå til fuldskærm igen"
 
 #: src/Admin/EventDisplayPage.php
+msgid "Vinderne er:"
+msgstr "Vinderne er:"
+
+#: src/Admin/EventDisplayPage.php
+msgid "Shared first place"
+msgstr "Delt førsteplads"
+
+#: src/Admin/CompetitionsPage.php
+msgid "Shared first place:"
+msgstr "Delt førsteplads:"
+
+#: src/Admin/EventDisplayPage.php
+msgid "No screen connected. A screen that is opened again continues from here."
+msgstr "Ingen skærm forbundet. En skærm, der åbnes igen, fortsætter herfra."
+
+#: src/Admin/EventDisplayPage.php
+msgid "The display was open when you left this page. Resume it?"
+msgstr "Visningen var åben, da du forlod siden. Vil du genoptage den?"
+
+#: src/Admin/EventDisplayPage.php
+msgid "Resume display"
+msgstr "Genoptag visning"
+
+#: src/Admin/EventDisplayPage.php
+msgid "No, leave it closed"
+msgstr "Nej, lad den være lukket"
+
+#: src/Admin/EventDisplayPage.php
 msgid "Click again to close the display"
 msgstr "Klik igen for at lukke visningen"
 

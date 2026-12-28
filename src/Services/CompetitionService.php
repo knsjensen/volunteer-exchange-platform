@@ -57,6 +57,13 @@ class CompetitionService extends AbstractService {
     private $participant_repository;
 
     /**
+     * Seconds after the event end in which changed agreements still affect
+     * automatic winners (same as the agreement grace window). Later changes
+     * must not alter winners that have been announced.
+     */
+    const RECALCULATE_GRACE_SECONDS = 1800;
+
+    /**
      * Constructor
      *
      * @param CompetitionRepository|null       $competition_repository Competition repository
@@ -74,6 +81,19 @@ class CompetitionService extends AbstractService {
         $this->event_repository       = $event_repository       ?: new EventRepository();
         $this->participant_repository = $participant_repository  ?: new ParticipantRepository();
         $this->winner_repository      = $winner_repository      ?: new CompetitionWinnerRepository();
+    }
+
+    /**
+     * Keep stored winners in step with changed events, agreements and participants.
+     *
+     * Called once for the shared service instance (see Plugin::run()).
+     *
+     * @return void
+     */
+    public function register_hooks() {
+        add_action( 'vep_event_dates_changed', array( $this, 'recalculate_winners_for_event' ) );
+        add_action( 'vep_agreement_changed', array( $this, 'handle_agreement_changed' ) );
+        add_action( 'vep_participant_deleted', array( $this, 'handle_participant_deleted' ), 10, 2 );
     }
 
     /**
@@ -122,7 +142,7 @@ class CompetitionService extends AbstractService {
      * @param int   $event_id     Event ID.
      * @return array The same array, each object augmented with winner_id / winner_text.
      */
-    private function enrich_competitions_with_winners( array $competitions, $event_id ) {
+    public function enrich_competitions_with_winners( array $competitions, $event_id ) {
         if ( empty( $competitions ) ) {
             return $competitions;
         }
@@ -130,7 +150,9 @@ class CompetitionService extends AbstractService {
         if ( (int) $event_id <= 0 ) {
             foreach ( $competitions as $competition ) {
                 $competition->winner_id   = null;
+                $competition->winner_ids  = array();
                 $competition->winner_text = null;
+                $competition->is_manual   = false;
             }
             return $competitions;
         }
@@ -141,7 +163,9 @@ class CompetitionService extends AbstractService {
             $id     = (int) $competition->id;
             $winner = isset( $winners_map[ $id ] ) ? $winners_map[ $id ] : null;
 
-            $competition->winner_id   = ( $winner && $winner->winner_id ) ? (int) $winner->winner_id : null;
+            $competition->winner_ids  = $winner ? CompetitionWinnerRepository::winner_ids( $winner ) : array();
+            $competition->winner_id   = $competition->winner_ids ? $competition->winner_ids[0] : null;
+            $competition->is_manual   = $winner && ! empty( $winner->is_manual );
             $competition->winner_text = ( $winner && null !== $winner->winner_text && '' !== $winner->winner_text )
                 ? $winner->winner_text
                 : null;
@@ -265,7 +289,8 @@ class CompetitionService extends AbstractService {
             return false;
         }
 
-        return $this->competition_repository->update( $update_data, array( 'id' => $id ), $format, array( '%d' ) );
+        // wpdb returns 0 when nothing changed; only false is an error.
+        return false !== $this->competition_repository->update( $update_data, array( 'id' => $id ), $format, array( '%d' ) );
     }
 
     /**
@@ -320,6 +345,19 @@ class CompetitionService extends AbstractService {
     }
 
     /**
+     * Whether a competition currently has a winner that was selected automatically.
+     *
+     * @param int $competition_id Competition ID.
+     * @param int $event_id       Event ID.
+     * @return bool
+     */
+    public function has_automatic_winner( $competition_id, $event_id ) {
+        $row = $this->winner_repository->get_by_event_and_competition( (int) $event_id, (int) $competition_id );
+
+        return $row && empty( $row->is_manual ) && ! empty( $row->winner_id );
+    }
+
+    /**
      * Set winner for a competition on a specific event.
      *
      * Pass null as $winner_id to clear the winner (deletes the winner record).
@@ -331,10 +369,14 @@ class CompetitionService extends AbstractService {
      */
     public function set_winner( $competition_id, $winner_id = null, $event_id = 0 ) {
         if ( $winner_id ) {
-            return $this->winner_repository->upsert( (int) $event_id, (int) $competition_id, (int) $winner_id, null );
+            $result = $this->winner_repository->upsert( (int) $event_id, (int) $competition_id, (int) $winner_id, null, true );
+        } else {
+            $result = $this->winner_repository->reset_for_event_and_competition( (int) $event_id, (int) $competition_id );
         }
 
-        return $this->winner_repository->reset_for_event_and_competition( (int) $event_id, (int) $competition_id );
+        $this->flush_display_cache( $event_id );
+
+        return $result;
     }
 
     /**
@@ -349,10 +391,14 @@ class CompetitionService extends AbstractService {
      */
     public function set_winner_text( $competition_id, $winner_text, $event_id = 0 ) {
         if ( '' !== $winner_text ) {
-            return $this->winner_repository->upsert( (int) $event_id, (int) $competition_id, null, sanitize_text_field( $winner_text ) );
+            $result = $this->winner_repository->upsert( (int) $event_id, (int) $competition_id, null, sanitize_text_field( $winner_text ), true );
+        } else {
+            $result = $this->winner_repository->reset_for_event_and_competition( (int) $event_id, (int) $competition_id );
         }
 
-        return $this->winner_repository->reset_for_event_and_competition( (int) $event_id, (int) $competition_id );
+        $this->flush_display_cache( $event_id );
+
+        return $result;
     }
 
     /**
@@ -362,7 +408,10 @@ class CompetitionService extends AbstractService {
      * @return bool
      */
     public function reset_all_winners_for_event( $event_id ) {
-        return $this->winner_repository->reset_all_for_event( (int) $event_id );
+        $result = $this->winner_repository->reset_all_for_event( (int) $event_id );
+        $this->flush_display_cache( $event_id );
+
+        return $result;
     }
 
     /**
@@ -389,137 +438,264 @@ class CompetitionService extends AbstractService {
      *
      * @param object $competition Enriched competition object.
      * @param object $event       Event object.
-     * @return bool|int Participant ID if winner was set, false otherwise
+     * @return int[] Participant IDs if winners were set, empty otherwise (several when first place is shared)
      */
     public function auto_select_winner_if_needed( $competition, $event ) {
-        if ( ! is_object( $competition ) ) {
-            return false;
-        }
-
-        if ( ! is_object( $event ) ) {
-            return false;
-        }
-
-        $competition_id = isset( $competition->id ) ? (int) $competition->id : 0;
-        $event_id       = isset( $event->id ) ? (int) $event->id : 0;
-
-        if ( $event_id <= 0 ) {
-            return false;
+        if ( ! is_object( $competition ) || ! is_object( $event ) || empty( $event->id ) ) {
+            return array();
         }
 
         if ( ! (int) $competition->is_active || $competition->winner_id ) {
             // Inactive or already has a winner.
-            return false;
+            return array();
         }
 
         // Text-type custom competitions are winner-managed manually; skip auto-select.
         if ( isset( $competition->winner_input_type ) && 'text' === $competition->winner_input_type ) {
-            return false;
+            return array();
         }
 
         if ( ! $this->should_auto_select_now( $competition->type, $event ) ) {
-            return false;
+            return array();
         }
 
-        $winner_id = $this->get_competition_winner( $competition->type, $event_id );
+        $winner_ids = $this->get_competition_winners( $competition->type, (int) $event->id );
 
-        if ( ! $winner_id ) {
-            return false;
+        if ( $winner_ids ) {
+            $this->winner_repository->upsert( (int) $event->id, (int) $competition->id, $winner_ids[0], null, false, $winner_ids );
         }
 
-        $this->winner_repository->upsert( $event_id, $competition_id, $winner_id, null );
-
-        return $winner_id;
+        return $winner_ids;
     }
 
     /**
      * Auto-select winners for all eligible competitions on an event.
      *
+     * Winners already stored are left alone; see recalculate_winners_for_event().
+     *
      * @param int $event_id Event ID.
-     * @return array Competition ID => winner ID for newly selected winners.
+     * @return array Competition ID => array of winner IDs for newly selected winners.
      */
     public function auto_select_winners_for_event( $event_id ) {
-        $event_id = (int) $event_id;
-
-        if ( $event_id <= 0 ) {
-            return array();
-        }
-
-        $event = $this->event_repository->get_by_id( $event_id );
+        $event = (int) $event_id > 0 ? $this->event_repository->get_by_id( (int) $event_id ) : null;
 
         if ( ! is_object( $event ) ) {
             return array();
         }
 
         $selected_winners = array();
-        // Fetch global active competitions enriched with per-event winners.
-        $competitions = $this->get_competitions_for_event( $event_id );
 
-        foreach ( $competitions as $competition ) {
-            $winner_id = $this->auto_select_winner_if_needed( $competition, $event );
+        foreach ( $this->get_competitions_for_event( (int) $event_id ) as $competition ) {
+            $winner_ids = $this->auto_select_winner_if_needed( $competition, $event );
 
-            if ( $winner_id ) {
-                $selected_winners[ (int) $competition->id ] = (int) $winner_id;
+            if ( $winner_ids ) {
+                $selected_winners[ (int) $competition->id ] = $winner_ids;
             }
+        }
+
+        if ( $selected_winners ) {
+            $this->flush_display_cache( $event_id );
         }
 
         return $selected_winners;
     }
 
     /**
-     * Get competition winner based on type
+     * Discard the automatic winners of an event and select them again.
      *
-     * @param string $type Competition type
-     * @param int    $event_id Event ID
-     * @return int|false Participant ID or false if no winner found
+     * Winners chosen by an administrator are kept.
+     *
+     * @param int $event_id Event ID.
+     * @return void
      */
-    public function get_competition_winner( $type, $event_id ) {
+    public function recalculate_winners_for_event( $event_id ) {
+        foreach ( $this->winner_repository->get_all_for_event_keyed( (int) $event_id ) as $competition_id => $row ) {
+            if ( empty( $row->is_manual ) ) {
+                $this->winner_repository->reset_for_event_and_competition( (int) $event_id, $competition_id );
+            }
+        }
+
+        $this->auto_select_winners_for_event( $event_id );
+        $this->flush_display_cache( $event_id );
+    }
+
+    /**
+     * An agreement was edited, cancelled or deleted.
+     *
+     * @param int $event_id Event ID.
+     * @return void
+     */
+    public function handle_agreement_changed( $event_id ) {
+        if ( $this->is_within_recalculation_window( $event_id ) ) {
+            $this->recalculate_winners_for_event( $event_id );
+        }
+    }
+
+    /**
+     * A participant was deleted: they can no longer be a winner.
+     *
+     * @param int $participant_id Participant ID.
+     * @param int $event_id       Event ID.
+     * @return void
+     */
+    public function handle_participant_deleted( $participant_id, $event_id ) {
+        foreach ( $this->winner_repository->get_all_for_participant( $participant_id ) as $row ) {
+            $remaining = array_values( array_diff( CompetitionWinnerRepository::winner_ids( $row ), array( (int) $participant_id ) ) );
+
+            if ( $remaining ) {
+                $this->winner_repository->upsert( $row->event_id, $row->competition_id, $remaining[0], null, ! empty( $row->is_manual ), $remaining );
+            } else {
+                $this->winner_repository->reset_for_event_and_competition( $row->event_id, $row->competition_id );
+            }
+        }
+
+        if ( $this->is_within_recalculation_window( $event_id ) ) {
+            $this->recalculate_winners_for_event( $event_id );
+            return;
+        }
+
+        $this->auto_select_winners_for_event( $event_id );
+        $this->flush_display_cache( $event_id );
+    }
+
+    /**
+     * Whether changed agreements may still alter automatic winners.
+     *
+     * @param int $event_id Event ID.
+     * @return bool
+     */
+    private function is_within_recalculation_window( $event_id ) {
+        $event = $this->event_repository->get_by_id( (int) $event_id );
+        if ( ! is_object( $event ) ) {
+            return false;
+        }
+
+        try {
+            $end = new \DateTimeImmutable( (string) $event->end_date, wp_timezone() );
+        } catch ( \Exception $e ) {
+            return false;
+        }
+
+        return time() <= $end->getTimestamp() + self::RECALCULATE_GRACE_SECONDS;
+    }
+
+    /**
+     * Drop the cached winner list of the fullscreen display.
+     *
+     * @param int $event_id Event ID.
+     * @return void
+     */
+    private function flush_display_cache( $event_id ) {
+        delete_transient( 'vep_display_comp_summary_' . (int) $event_id );
+    }
+
+    /**
+     * Get competition winners based on type.
+     *
+     * @param string $type     Competition type.
+     * @param int    $event_id Event ID.
+     * @return int[] Participant IDs, sorted by name when first place is shared.
+     */
+    public function get_competition_winners( $type, $event_id ) {
+        $participant = null;
+        $agreement   = null;
+
         switch ( $type ) {
             case 'first_registered':
                 $participant = $this->participant_repository->get_first_registered( $event_id );
-                return $participant ? $participant->id : false;
-                
+                break;
+
             case 'last_minute':
                 $participant = $this->participant_repository->get_last_minute_registration( $event_id );
-                return $participant ? $participant->id : false;
-                
+                break;
+
             case 'longest_description':
                 $participant = $this->participant_repository->get_longest_description( $event_id );
-                return $participant ? $participant->id : false;
-                
+                break;
+
             case 'first_agreement':
                 $agreement = $this->event_repository->get_first_agreement( $event_id );
-                if ( $agreement ) {
-                    // Return the initiator if available, else participant1
-                    return $agreement->initiator_id ?: $agreement->participant1_id;
-                }
-                return false;
-                
+                break;
+
             case 'last_agreement':
                 $agreement = $this->event_repository->get_last_agreement( $event_id );
-                if ( $agreement ) {
-                    return $agreement->initiator_id ?: $agreement->participant1_id;
-                }
-                return false;
-                
+                break;
+
             case 'deadline_rush':
                 $agreement = $this->event_repository->get_deadline_rush_agreement( $event_id );
-                if ( $agreement ) {
-                    return $agreement->initiator_id ?: $agreement->participant1_id;
-                }
-                return false;
-                
+                break;
+
             case 'most_agreements':
-                $participant = $this->event_repository->get_participant_with_most_agreements( $event_id );
-                return $participant ? $participant->id : false;
-                
             case 'shortest_time':
-                $participant = $this->event_repository->get_participant_shortest_time_between_agreements( $event_id );
-                return $participant ? $participant->id : false;
-                
-            default:
-                return false;
+                return $this->get_shared_first_place( $type, (int) $event_id );
         }
+
+        if ( $participant ) {
+            return array( (int) $participant->id );
+        }
+
+        if ( $agreement ) {
+            // The initiator if available, else participant 1.
+            return array( (int) ( $agreement->initiator_id ?: $agreement->participant1_id ) );
+        }
+
+        return array();
+    }
+
+    /**
+     * Everyone on first place in an agreement-based competition.
+     *
+     * @param string $type     'most_agreements' or 'shortest_time'.
+     * @param int    $event_id Event ID.
+     * @return int[] Participant IDs sorted by name; empty when nobody qualifies.
+     */
+    private function get_shared_first_place( $type, $event_id ) {
+        $times = array();
+        foreach ( $this->event_repository->get_counted_agreements_for_stats( $event_id ) as $row ) {
+            foreach ( array_unique( array( (int) $row->participant1_id, (int) $row->participant2_id ) ) as $participant_id ) {
+                $times[ $participant_id ][] = strtotime( $row->created_at . ' UTC' );
+            }
+        }
+
+        $names  = array();
+        $scores = array();
+        foreach ( $this->event_repository->get_participant_names_for_stats( $event_id ) as $participant ) {
+            $id = (int) $participant->id;
+            if ( empty( $participant->is_approved ) || empty( $times[ $id ] ) ) {
+                continue;
+            }
+
+            if ( 'most_agreements' === $type ) {
+                $scores[ $id ] = count( $times[ $id ] );
+            } else {
+                // Rows are ordered by time. Same-second agreements (gap 0) are
+                // ignored, like in the live statistics.
+                $gaps = array();
+                for ( $i = 1, $n = count( $times[ $id ] ); $i < $n; $i++ ) {
+                    $gaps[] = $times[ $id ][ $i ] - $times[ $id ][ $i - 1 ];
+                }
+                $gaps = array_filter( $gaps );
+                if ( ! $gaps ) {
+                    continue;
+                }
+                $scores[ $id ] = min( $gaps );
+            }
+            $names[ $id ] = (string) $participant->organization_name;
+        }
+
+        if ( ! $scores ) {
+            return array();
+        }
+
+        $winners = array_keys( $scores, 'most_agreements' === $type ? max( $scores ) : min( $scores ), true );
+        usort(
+            $winners,
+            static function ( $a, $b ) use ( $names ) {
+                return strcasecmp( $names[ $a ], $names[ $b ] );
+            }
+        );
+
+        return $winners;
     }
 
     /**

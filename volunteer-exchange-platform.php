@@ -3,7 +3,7 @@
  * Plugin Name: Volunteer Exchange Platform
  * Plugin URI: https://www.noergaardsmidt.dk
  * Description: A comprehensive platform for managing volunteer exchanges between actors/organizations with events, participants, and agreements.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Requires at least: 5.9
  * Tested up to: 6.8
  * Requires PHP: 7.4
@@ -24,8 +24,8 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('VEP_VERSION', '1.1.0');
-define('VEP_DB_VERSION', '1.1.0');
+define('VEP_VERSION', '1.2.0');
+define('VEP_DB_VERSION', '1.2.0');
 define('VEP_MIN_PHP_VERSION', '7.4');
 define('VEP_MIN_WP_VERSION', '5.9');
 define('VEP_TESTED_UP_TO_WP_VERSION', '6.8');
@@ -47,6 +47,7 @@ require_once VEP_PLUGIN_DIR . 'src/Database/TagRepository.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/AbstractService.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/AgreementStatus.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/CompetitionService.php';
+require_once VEP_PLUGIN_DIR . 'src/Services/DisplaySettings.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/EventService.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/ParticipantService.php';
 require_once VEP_PLUGIN_DIR . 'src/Services/ParticipantEmailService.php';

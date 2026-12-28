@@ -91,6 +91,7 @@ class Plugin {
 
         $repositories = $this->build_repositories();
         $services = $this->build_services( $repositories );
+        $services['competition']->register_hooks();
 
         if ( is_admin() ) {
             $this->init_admin( $services );

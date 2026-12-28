@@ -46,6 +46,19 @@ class AgreementForm {
         $this->event_service = $event_service ?: new EventService();
         $this->participant_service = $participant_service ?: new ParticipantService();
         add_shortcode('vep_agreement_form', array($this, 'render'));
+        add_action('template_redirect', array($this, 'prevent_page_cache'));
+    }
+
+    /**
+     * Keep pages with the form out of page and browser caches.
+     *
+     * @return void
+     */
+    public function prevent_page_cache() {
+        $post = is_singular() ? get_queried_object() : null;
+        if ( $post instanceof \WP_Post && has_shortcode( $post->post_content, 'vep_agreement_form' ) ) {
+            nocache_headers();
+        }
     }
     
     /**
@@ -55,6 +68,11 @@ class AgreementForm {
      * @return string
      */
     public function render($atts) {
+        // Respected by the common cache plugins, also when a page builder renders the form.
+        if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+            define( 'DONOTCACHEPAGE', true );
+        }
+
         // Get active event
         $active_event = $this->event_service->get_active_event();
         

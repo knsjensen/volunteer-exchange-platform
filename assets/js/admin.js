@@ -1082,8 +1082,10 @@
      * An expired nonce / session (HTTP 403 "-1", or "0") rejects with
      * {vepAuth: true} and fires a 'vep:auth-expired' event so the UI can show a
      * visible "reload" notice instead of silently freezing.
+     * A request without an answer after timeoutMs rejects with {vepTimeout: true},
+     * so a lost connection can never block later requests.
      */
-    function vepAjax(action, fields) {
+    function vepAjax(action, fields, timeoutMs) {
         const data = new FormData();
         data.append('action', action);
         data.append('nonce', vepAdmin.nonce);
@@ -1098,7 +1100,23 @@
             return err;
         };
 
-        return fetch(vepAdmin.ajaxUrl, { method: 'POST', body: data, credentials: 'same-origin' })
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        let timer = null;
+        const timeout = new Promise(function(resolve, reject) {
+            timer = setTimeout(function() {
+                const err = new Error('timeout');
+                err.vepTimeout = true;
+                reject(err);
+                if (controller) controller.abort();
+            }, timeoutMs || 20000);
+        });
+
+        const request = fetch(vepAdmin.ajaxUrl, {
+            method: 'POST',
+            body: data,
+            credentials: 'same-origin',
+            signal: controller ? controller.signal : undefined
+        })
             .then(function(response) {
                 return response.text().then(function(text) {
                     const trimmed = text.trim();
@@ -1115,6 +1133,10 @@
                     }
                 });
             });
+
+        const stopTimer = function() { clearTimeout(timer); };
+        request.then(stopTimer, stopTimer);
+        return Promise.race([request, timeout]);
     }
 
     /**
@@ -1122,7 +1144,11 @@
      * @param {string} viewId - The ID of the view to show ('countdown', 'statistics', 'competitions')
      * @param {string|null} actionButtonsId - The ID of the action buttons to show, or null to hide all
      */
+    let currentActionButtonsId = null;
+
     function switchView(viewId, actionButtonsId = null) {
+        currentActionButtonsId = actionButtonsId;
+
         // Hide all views
         const allViews = document.querySelectorAll('.vep-view');
         allViews.forEach(view => {
@@ -1173,6 +1199,11 @@
         let loadedCompetitions = null;
         let winnerRevealTimeout = null;
         let currentWinnerIndex = 0;
+        let winnersRev = null;
+        let settingsRev = '';
+        let displayMode = 'leaderboard';
+        let wakeLock = null;
+        let wakeLockPending = false;
         let winnersForDisplay = [];
         let commandPollInterval = null;
         let currentDisplayView = 'countdown';
@@ -1183,6 +1214,8 @@
 
         // Shared-presentation / clock state (see applySync / serverNow)
         const dI18n = window.vepDisplayI18n || {};
+        const DISPLAY_TIMEOUT_MS = 8000;
+        const RETRY_MS = 2000;
         let displayOpen = false;
         let endTsMs = 0;
         let clockOffset = 0;
@@ -1334,7 +1367,7 @@
          */
         function displayAjax(action, fields) {
             const t0 = Date.now();
-            return vepAjax(action, fields).then(function(resp) {
+            return vepAjax(action, fields, DISPLAY_TIMEOUT_MS).then(function(resp) {
                 const t1 = Date.now();
                 connFails = 0;
                 if (noticeKind === 'conn') showDisplayNotice('');
@@ -1345,7 +1378,7 @@
                 return resp;
             }, function(err) {
                 if (!(err && err.vepAuth)) {
-                    connFails++;
+                    connFails += err && err.vepTimeout ? 3 : 1; // a timeout alone is reason enough for the notice
                     if (connFails >= 3 && displayOpen && noticeKind !== 'auth') showDisplayNotice('conn');
                 }
                 throw err;
@@ -1369,8 +1402,16 @@
 
             if (typeof data.auto_switch !== 'undefined') currentAutoSwitch = !!data.auto_switch;
 
+            if (data.settings) {
+                settingsRev = data.settings_rev || '';
+                applyDisplaySettings(data.settings);
+            }
+
             const first = !syncedOnce;
             syncedOnce = true;
+
+            const winnersChanged = !!data.winners_rev && winnersRev !== null && data.winners_rev !== winnersRev;
+            if (data.winners_rev) winnersRev = data.winners_rev;
 
             const prevPhase = phase;
             if (data.phase) phase = data.phase;
@@ -1397,10 +1438,13 @@
                 if (state) {
                     applyState(state, first);
                 } else {
+                    applyToken++;
                     showCountdownView({ restore: first });
                 }
                 return;
             }
+
+            if (winnersChanged) refreshWinners();
 
             if (currentDisplayView === 'countdown') {
                 if (phase === 'ended') {
@@ -1416,7 +1460,7 @@
         }
 
         function applyState(state, restore) {
-            const token = ++applyToken;
+            applyToken++;
             const view = state.view;
             if (view === 'countdown') {
                 showCountdownView({ restore: restore });
@@ -1425,29 +1469,73 @@
             } else if (view === 'competitions') {
                 showCompetitionsView();
             } else if (view === 'winner') {
-                const idx = parseInt(state.winner_index, 10) || 0;
-                loadCompetitions().then(function() {
-                    if (token !== applyToken || !displayOpen) return;
-                    if (winnersForDisplay[idx]) {
+                loadUntilDone(loadCompetitions, function() {
+                    // Positions shift when other winners are added; the competition ID does not.
+                    const idx = findWinnerIndex(state.competition_id);
+                    if (idx !== -1) {
                         showWinnerView(idx, { instant: restore });
                     } else {
                         showCompetitionsView();
                     }
-                }).catch(function() {
-                    if (token === applyToken && displayOpen) showCompetitionsView();
                 });
             } else if (view === 'closing') {
                 showClosingView();
             }
         }
 
+        /**
+         * Load data for the view being shown and retry until it succeeds or the
+         * screen has moved on, so one failed request never leaves a wrong view.
+         */
+        function loadUntilDone(load, onLoaded, onError) {
+            const token = applyToken;
+            const isCurrent = function() { return token === applyToken && displayOpen; };
+            (function attempt() {
+                if (!isCurrent()) return;
+                load().then(function(result) {
+                    if (isCurrent()) onLoaded(result);
+                }, function() {
+                    if (!isCurrent()) return;
+                    if (onError) onError();
+                    setTimeout(attempt, RETRY_MS);
+                });
+            })();
+        }
+
+        function findWinnerIndex(competitionId) {
+            return winnersForDisplay.findIndex(c => String(c.id) === String(competitionId));
+        }
+
+        /** A winner was set, changed or removed while this screen is open. */
+        function refreshWinners() {
+            loadUntilDone(loadCompetitions, function() {
+                if (currentDisplayView !== 'winner' && currentDisplayView !== 'competitions') return;
+
+                const idx = serverState && serverState.view === 'winner' ? findWinnerIndex(serverState.competition_id) : -1;
+                if (idx === -1) {
+                    if (currentDisplayView === 'winner') showCompetitionsView();
+                    else renderCompetitions(loadedCompetitions);
+                    return;
+                }
+                const nameEl = document.getElementById('vep-winner-name');
+                if (currentDisplayView !== 'winner' || (nameEl && nameEl.textContent !== winnersForDisplay[idx].winner_name)) {
+                    showWinnerView(idx, { instant: true });
+                } else {
+                    currentWinnerIndex = idx;
+                    updateWinnerButtons(idx, winnersForDisplay.length);
+                }
+            });
+        }
+
         /** Explicit navigation: the server increments seq; every screen follows. */
         function navigate(action, winnerIndex) {
+            const competition = action === 'showWinner' ? winnersForDisplay[winnerIndex] : null;
             const reqId = ++reqCounter;
             return displayAjax('vep_display_send_command', {
                 event_id: startButton.dataset.eventId,
                 nav_action: action,
                 winner_index: winnerIndex || 0,
+                competition_id: competition ? competition.id : 0,
                 screen_id: getScreenId()
             }).then(function(resp) {
                 if (resp && resp.success && resp.data) applySync(resp.data, reqId);
@@ -1460,7 +1548,7 @@
                 if (!displayOpen || pollInFlight) return;
                 pollInFlight = true;
                 const reqId = ++reqCounter;
-                displayAjax('vep_display_poll_command', { event_id: eventId, screen_id: getScreenId() })
+                displayAjax('vep_display_poll_command', { event_id: eventId, screen_id: getScreenId(), settings_rev: settingsRev })
                     .then(function(resp) {
                         if (resp && resp.success) applySync(resp.data, reqId);
                     })
@@ -1497,18 +1585,6 @@
             opts = opts || {};
             const btn = startButton;
             const eventId = btn.dataset.eventId;
-            const displayTitle = btn.dataset.displayTitle;
-            const displayMode = btn.dataset.displayMode || 'leaderboard';
-            const backgroundType = btn.getAttribute('data-background-type') || 'gradient';
-            const solidColor = btn.getAttribute('data-background-solid-color') || '#1e3c72';
-            const gradientColor1 = btn.getAttribute('data-background-gradient-color-1') || '#db870f';
-            const gradientColor2 = btn.getAttribute('data-background-gradient-color-2') || '#db870f';
-            const gradientColor3 = btn.getAttribute('data-background-gradient-color-3') || '#b014db';
-            const gradientStop1 = parseInt(btn.getAttribute('data-background-gradient-stop-1'), 10);
-            const gradientStop2 = parseInt(btn.getAttribute('data-background-gradient-stop-2'), 10);
-            const gradientStop3 = parseInt(btn.getAttribute('data-background-gradient-stop-3'), 10);
-            const gradientAngle = parseInt(btn.getAttribute('data-background-gradient-angle'), 10);
-            const textColor = btn.getAttribute('data-text-color') || '#ffffff';
 
             // Absolute epoch from the server; refreshed by every poll response.
             const initialEndTs = parseInt(btn.dataset.eventEndTs, 10) || 0;
@@ -1523,6 +1599,8 @@
             // Reset per-session state: this screen renders whatever the SERVER says.
             displayOpen = true;
             syncedOnce = false;
+            winnersRev = null;
+            settingsRev = '';
             localKey = null;
             serverState = null;
             phase = null;
@@ -1532,6 +1610,7 @@
             connFails = 0;
             currentAutoSwitch = btn.dataset.autoSwitchStats === '1';
             setDisplayOpenFlag(true);
+            removeResumePrompt();
 
             // Show modal
             displayModal.style.display = 'flex';
@@ -1545,34 +1624,10 @@
             });
             document.querySelectorAll('.vep-action-buttons').forEach(function(el) { el.style.display = 'none'; });
 
-            document.getElementById('vep-display-event-name').textContent = displayTitle;
-
-            applyRightPanelMode(displayMode);
-
-            applyDisplayBackground(
-                displayModal,
-                backgroundType,
-                solidColor,
-                gradientColor1,
-                gradientColor2,
-                gradientColor3,
-                Number.isFinite(gradientStop1) ? gradientStop1 : 0,
-                Number.isFinite(gradientStop2) ? gradientStop2 : 50,
-                Number.isFinite(gradientStop3) ? gradientStop3 : 100,
-                Number.isFinite(gradientAngle) ? gradientAngle : 128
-            );
-
-            applyDisplayTextColor(displayModal, textColor);
-
-            // Set dynamic text from settings
-            const timeUpTextVal = (vepAdmin && vepAdmin.timeUpText) ? vepAdmin.timeUpText : 'Tiden er gået';
+            currentActionButtonsId = null;
+            applyDisplaySettings(JSON.parse(btn.dataset.settings));
             const timeUpHeadingEl = document.getElementById('vep-display-time-up');
-            if (timeUpHeadingEl) {
-                timeUpHeadingEl.textContent = timeUpTextVal;
-                timeUpHeadingEl.style.display = 'none';
-            }
-            const expiredTextEl = document.getElementById('vep-countdown-expired-text');
-            if (expiredTextEl) expiredTextEl.textContent = timeUpTextVal;
+            if (timeUpHeadingEl) timeUpHeadingEl.style.display = 'none';
 
             syncRightPanelHeight();
 
@@ -1589,9 +1644,77 @@
             }
 
             // Polling: agreement count (3 s) and shared state / heartbeat (1 s).
-            startPolling(eventId, displayMode);
+            startPolling(eventId);
             startCommandPolling(eventId);
+            keepScreenAwake();
         }
+
+        /** Apply title, colors, texts and options; also used while the display is open. */
+        function applyDisplaySettings(settings) {
+            displayMode = settings.mode;
+            vepAdmin.closingText = settings.closing_text;
+            vepAdmin.timeUpText = settings.time_up_text;
+            vepAdmin.hideButtons = settings.hide_buttons;
+            vepAdmin.showCompetitions = settings.show_competitions;
+
+            const setText = function(id, text) {
+                const el = document.getElementById(id);
+                if (el) el.textContent = text;
+            };
+            setText('vep-display-event-name', settings.title);
+            setText('vep-display-time-up', settings.time_up_text);
+            setText('vep-countdown-expired-text', settings.time_up_text);
+            setText('vep-closing-text', settings.closing_text);
+
+            applyRightPanelMode(displayMode);
+            applyDisplayBackground(
+                displayModal,
+                settings.background_type,
+                settings.solid_color,
+                settings.gradient_color_1,
+                settings.gradient_color_2,
+                settings.gradient_color_3,
+                settings.gradient_stop_1,
+                settings.gradient_stop_2,
+                settings.gradient_stop_3,
+                settings.gradient_angle
+            );
+            applyDisplayTextColor(displayModal, settings.text_color);
+
+            // Buttons of the current view.
+            const buttons = currentActionButtonsId ? document.getElementById(currentActionButtonsId) : null;
+            if (buttons) buttons.style.display = settings.hide_buttons ? 'none' : 'flex';
+            if (postTimeActions && displayOpen && currentDisplayView === 'countdown' && phase === 'ended' && !postTimeRevealTimeout) {
+                postTimeActions.style.display = settings.hide_buttons ? 'none' : 'flex';
+            }
+            updateCompetitionButtonVisibility();
+        }
+
+        // ---------------------------------------------------------------
+        // Keep the display PC awake (browsers allow this on HTTPS only)
+        // ---------------------------------------------------------------
+
+        function keepScreenAwake() {
+            if (!displayOpen || wakeLock || wakeLockPending || !navigator.wakeLock || document.visibilityState !== 'visible') return;
+            wakeLockPending = true;
+            navigator.wakeLock.request('screen').then(function(lock) {
+                wakeLockPending = false;
+                wakeLock = lock;
+                lock.addEventListener('release', function() {
+                    if (wakeLock === lock) wakeLock = null;
+                });
+                if (!displayOpen) allowScreenSleep();
+            }, function() { wakeLockPending = false; });
+        }
+
+        function allowScreenSleep() {
+            const lock = wakeLock;
+            wakeLock = null;
+            if (lock) lock.release().catch(function() {});
+        }
+
+        // The browser drops the lock when the tab is hidden; take it again afterwards.
+        document.addEventListener('visibilitychange', keepScreenAwake);
 
         // Start display
         startButton.addEventListener('click', function() {
@@ -1750,6 +1873,7 @@
             displayOpen = false;
             setDisplayOpenFlag(false);
             sendScreenLeave();
+            allowScreenSleep();
 
             cleanupCountdownTimers();
             stopFireworks();
@@ -1783,14 +1907,60 @@
             displayModal.style.display = 'none';
         }
 
-        // Re-open automatically after an (accepted) page reload.
+        // The display was open when this page was last left in this tab: a reload
+        // (e.g. of an unattended screen) reopens it; coming back later asks first.
         setTimeout(function() {
+            let wasOpen = false;
             try {
-                if (window.sessionStorage.getItem('vep_display_open_' + startButton.dataset.eventId) === '1') {
-                    openDisplay({ restore: true });
-                }
+                wasOpen = window.sessionStorage.getItem('vep_display_open_' + startButton.dataset.eventId) === '1';
             } catch (e) { /* ignore */ }
+            if (!wasOpen || displayOpen) return;
+
+            const entry = window.performance && performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+            if (entry && entry.type === 'reload') {
+                openDisplay({ restore: true });
+            } else {
+                showResumePrompt();
+            }
         }, 0);
+
+        function removeResumePrompt() {
+            const prompt = document.getElementById('vep-resume-prompt');
+            if (prompt) prompt.remove();
+        }
+
+        function showResumePrompt() {
+            const prompt = document.createElement('div');
+            prompt.id = 'vep-resume-prompt';
+            prompt.className = 'notice notice-info inline';
+            prompt.setAttribute('role', 'status');
+
+            const text = document.createElement('p');
+            text.textContent = dI18n.resumeQuestion || 'The display was open when you left this page. Resume it?';
+            prompt.appendChild(text);
+
+            const actions = document.createElement('p');
+            const addButton = function(id, label, className, onClick) {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.id = id;
+                button.className = className;
+                button.textContent = label;
+                button.style.marginRight = '8px';
+                button.addEventListener('click', onClick);
+                actions.appendChild(button);
+            };
+            addButton('vep-resume-display', dI18n.resume || 'Resume display', 'button button-primary', function() {
+                openDisplay({ restore: false });
+            });
+            addButton('vep-resume-dismiss', dI18n.dismiss || 'No, leave it closed', 'button', function() {
+                setDisplayOpenFlag(false);
+                removeResumePrompt();
+            });
+            prompt.appendChild(actions);
+
+            startButton.parentNode.insertBefore(prompt, startButton);
+        }
 
         function applyDisplayBackground(modal, backgroundType, solidColor, color1, color2, color3, stop1, stop2, stop3, angle) {
             const clamp = (value) => Math.min(100, Math.max(0, value));
@@ -1982,7 +2152,7 @@
             return true;
         }
 
-        function startPolling(eventId, displayMode) {
+        function startPolling(eventId) {
             if (pollingInterval) clearInterval(pollingInterval);
 
             function fetchAgreementCount() {
@@ -2040,8 +2210,9 @@
             }
             
             let html = '';
-            leaderboard.slice(0, 4).forEach((participant, index) => {
-                const position = index + 1;
+            leaderboard.slice(0, 4).forEach((participant) => {
+                // Equal counts share a position, like in the competition.
+                const position = leaderboard.findIndex(p => String(p.agreement_count) === String(participant.agreement_count)) + 1;
                 const medal = position === 1 ? '🥇' : position === 2 ? '🥈' : position === 3 ? '🥉' : position + '.';
                 const logoHtml = participant.logo_url 
                     ? `<img src="${escapeHtml(participant.logo_url)}" alt="${escapeHtml(participant.organization_name)}" class="vep-leaderboard-logo">`
@@ -2160,15 +2331,15 @@
             prefetchCompetitions();
 
             // Fetch statistics from server (only agreements up to the event end count)
-            displayAjax('vep_get_event_statistics', { event_id: eventId })
-            .then(data => {
+            loadUntilDone(() => displayAjax('vep_get_event_statistics', { event_id: eventId }).then(data => {
                 if (!data.success) throw new Error(data.data && data.data.message);
+                return data;
+            }), data => {
                 const statisticsView = document.getElementById('vep-statistics-view');
                 const errorEl = statisticsView ? statisticsView.querySelector('.vep-statistics-error') : null;
                 if (errorEl) errorEl.style.display = 'none';
                 renderStatistics(data.data);
-            })
-            .catch(() => {
+            }, () => {
                 const statisticsView = document.getElementById('vep-statistics-view');
                 const errorEl = statisticsView ? statisticsView.querySelector('.vep-statistics-error') : null;
                 if (errorEl) {
@@ -2317,14 +2488,12 @@
             switchView('vep-competitions-view', 'vep-competitions-actions');
 
             // Fetch competitions from server
-            loadCompetitions()
-            .then(() => {
+            loadUntilDone(loadCompetitions, () => {
                 const compView = document.getElementById('vep-competitions-view');
                 const errorEl = compView ? compView.querySelector('.vep-competitions-error') : null;
                 if (errorEl) errorEl.style.display = 'none';
                 renderCompetitions(loadedCompetitions);
-            })
-            .catch(() => {
+            }, () => {
                 const compView = document.getElementById('vep-competitions-view');
                 const errorEl = compView ? compView.querySelector('.vep-competitions-error') : null;
                 if (errorEl) {
@@ -2367,8 +2536,8 @@
             if (!listElement) return;
 
             // Only show competitions that have a winner selected
-            const winnersOnly = (competitions || []).filter(c => c.winner_id);
-            winnersForDisplay = (competitions || []).filter(c => c.winner_name);
+            const winnersOnly = (competitions || []).filter(c => c.winner_name);
+            winnersForDisplay = winnersOnly;
             competitionsFingerprint = generateCompetitionsFingerprint(competitions);
             updateCompetitionButtonVisibility();
 
@@ -2379,10 +2548,8 @@
 
             let html = '<div class="vep-competitions-grid">';
             winnersOnly.forEach((competition) => {
-                const winnerIndex = winnersForDisplay.findIndex(c => c.id === competition.id);
-                const clickable  = winnerIndex !== -1;
                 html += `
-                    <div class="vep-competition-card vep-competition-display-card${clickable ? ' vep-competition-clickable' : ''}" data-competition-id="${escapeHtml(competition.id)}">
+                    <div class="vep-competition-card vep-competition-display-card vep-competition-clickable" data-competition-id="${escapeHtml(competition.id)}">
                         <div class="vep-competition-display-title">${escapeHtml(competition.title || '')}</div>
                         ${competition.description ? '<div class="vep-competition-display-description">' + escapeHtml(competition.description) + '</div>' : ''}
                     </div>
@@ -2427,16 +2594,24 @@
                 winnerRevealTimeout = null;
             }
 
+            const winnerCount = (competition.winner_names || []).length;
+
             // Show competition title as subheading, hide others
             const winnerHeadingEl = document.getElementById('vep-display-winner-heading');
             if (winnerHeadingEl) {
-                winnerHeadingEl.textContent = competition.title || '';
+                winnerHeadingEl.textContent = (competition.title || '')
+                    + (winnerCount > 1 ? ' – ' + (dI18n.sharedFirstPlace || 'Shared first place') : '');
                 winnerHeadingEl.style.display = '';
             }
             const compHeadingEl = document.getElementById('vep-display-competitions-heading');
             if (compHeadingEl) compHeadingEl.style.display = 'none';
             const timeUpEl = document.getElementById('vep-display-time-up');
             if (timeUpEl) timeUpEl.style.display = 'none';
+
+            const winnerLabelEl = document.getElementById('vep-winner-label');
+            if (winnerLabelEl) {
+                winnerLabelEl.textContent = winnerCount > 1 ? (dI18n.winnersAre || 'Vinderne er:') : (dI18n.winnerIs || 'Vinderen er:');
+            }
 
             // Switch to winner view
             switchView('vep-winner-view', 'vep-winner-actions');
@@ -2447,6 +2622,7 @@
             const winnerNameEl = document.getElementById('vep-winner-name');
             if (winnerNameEl) {
                 winnerNameEl.textContent = competition.winner_name || '';
+                winnerNameEl.style.setProperty('--vep-winner-count', winnerCount || 1);
             }
 
             // Restoring a view (reopened screen): show the name directly, no
@@ -3569,6 +3745,7 @@
         const eventId = startBtn.dataset.eventId;
         if (!eventId) return;
 
+        const dI18n = window.vepDisplayI18n || {};
         let navPollInterval = null;
         let lastState = null;
 
@@ -3618,6 +3795,7 @@
             const navShowFirstWinnerBtn = document.getElementById('vep-nav-show-first-winner');
             if (navShowFirstWinnerBtn) {
                 navShowFirstWinnerBtn.style.display = (state.view === 'competitions' && compsEnabled && hasCompetitionWinners) ? '' : 'none';
+                navShowFirstWinnerBtn.dataset.competitionId = hasCompetitionWinners ? state.competitions[0].competition_id : 0;
                 const firstCompetitionTitle = hasCompetitionWinners && state.competitions[0] ? state.competitions[0].title : '';
                 navShowFirstWinnerBtn.textContent = formatWinnerNavLabel(
                     (vepAdmin.i18n.winnerFirst || 'Første vinder'),
@@ -3645,7 +3823,7 @@
             if (compListEl) {
                 if (state.view === 'competitions' && Array.isArray(state.competitions) && state.competitions.length > 0) {
                     compListEl.innerHTML = state.competitions.map(c =>
-                        `<button type="button" class="button vep-nav-btn vep-nav-competition-item" data-nav-action="showWinner" data-winner-index="${parseInt(c.index, 10) || 0}">${escapeHtml(c.title)}</button>`
+                        `<button type="button" class="button vep-nav-btn vep-nav-competition-item" data-nav-action="showWinner" data-competition-id="${parseInt(c.competition_id, 10) || 0}" data-winner-index="${parseInt(c.index, 10) || 0}">${escapeHtml(c.title)}</button>`
                     ).join('');
                     compListEl.style.display = '';
                 } else {
@@ -3667,10 +3845,12 @@
                 if (prevBtn) {
                     prevBtn.style.display = idx > 0 ? '' : 'none';
                     prevBtn.dataset.winnerIndex = idx - 1;
+                    prevBtn.dataset.competitionId = idx > 0 && competitions[idx - 1] ? competitions[idx - 1].competition_id : 0;
                 }
                 if (nextBtn) {
                     nextBtn.style.display = idx < total - 1 ? '' : 'none';
                     nextBtn.dataset.winnerIndex = idx + 1;
+                    nextBtn.dataset.competitionId = nextCompetition ? nextCompetition.competition_id : 0;
                     nextBtn.textContent = formatWinnerNavLabel(
                         (vepAdmin.i18n.winnerNext || 'Næste vinder'),
                         nextCompetition && nextCompetition.title ? nextCompetition.title : ''
@@ -3705,6 +3885,10 @@
                 } else {
                     statusEl.textContent = 'Aktiv visning: ' + (labels[state.view] || state.view);
                 }
+
+                if (!state.active) {
+                    statusEl.textContent += '\n' + (dI18n.noScreen || 'No screen connected. A screen that is opened again continues from here.');
+                }
             }
         }
 
@@ -3728,25 +3912,42 @@
             navBox.parentNode.insertBefore(authNoticeEl, navBox);
         });
 
+        let pollFails = 0;
+        let latestPoll = 0;
+        let pollRunning = false;
+
         function pollState() {
-            vepAjax('vep_display_get_state', { event_id: eventId })
+            const pollId = ++latestPoll;
+            pollRunning = true;
+            return vepAjax('vep_display_get_state', { event_id: eventId }, 8000)
                 .then(resp => {
-                    if (!resp.success) return;
-                    const state = resp.data;
-                    if (!state || state.active === false) {
-                        navBox.style.display = 'none';
-                        hideAllGroups();
-                        if (statusEl) statusEl.textContent = '';
-                        if (lastState !== null) setSettingsCollapsed(false); // re-expand when display ends
-                        lastState = null;
-                        return;
+                    if (pollId !== latestPoll) return; // a newer poll is on its way
+                    pollFails = 0;
+                    if (!resp.success || !resp.data) return;
+                    let state = resp.data;
+                    if (!state.view) {
+                        // No screen and no presentation under way: keep the box if a
+                        // screen was connected before (it may just have lost its network).
+                        if (lastState === null) {
+                            navBox.style.display = 'none';
+                            return;
+                        }
+                        state = Object.assign({}, lastState, { active: false });
                     }
-                    if (lastState === null) setSettingsCollapsed(true); // collapse when display starts
+                    const wasActive = !!(lastState && lastState.active);
+                    if (state.active !== wasActive) setSettingsCollapsed(state.active);
                     navBox.style.display = '';
                     lastState = state;
                     updateNavBox(state);
                 })
-                .catch(() => {});
+                .catch(err => {
+                    if (pollId !== latestPoll) return;
+                    pollFails += err && err.vepTimeout ? 3 : 1;
+                    if (pollFails >= 3 && statusEl && !(err && err.vepAuth)) {
+                        statusEl.textContent = dI18n.connectionLost || 'Connection to the server was lost. Trying to reconnect…';
+                    }
+                })
+                .then(() => { if (pollId === latestPoll) pollRunning = false; });
         }
 
         // Wire up button clicks — send command to display
@@ -3760,12 +3961,15 @@
             if (btn.dataset.winnerIndex !== undefined) {
                 fields.winner_index = btn.dataset.winnerIndex;
             }
+            if (btn.dataset.competitionId !== undefined) {
+                fields.competition_id = btn.dataset.competitionId;
+            }
             // The server increments the shared state's seq; refresh right away so
             // the box reflects the new view without waiting for the next poll.
-            vepAjax('vep_display_send_command', fields).then(pollState).catch(() => {});
+            vepAjax('vep_display_send_command', fields, 8000).then(pollState).catch(() => {});
         });
 
-        navPollInterval = setInterval(pollState, 1000);
+        navPollInterval = setInterval(() => { if (!pollRunning) pollState(); }, 1000);
         pollState(); // immediate first check
 
         // Reset button — clears display state transients so polling can recover

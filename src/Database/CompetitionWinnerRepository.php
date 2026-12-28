@@ -79,15 +79,19 @@ class CompetitionWinnerRepository extends AbstractRepository {
      * @param int         $competition_id Competition ID.
      * @param int|null    $winner_id      Participant ID or null.
      * @param string|null $winner_text    Free-text winner value or null.
+     * @param bool        $is_manual      True when chosen by an administrator.
+     * @param int[]       $winner_ids     All winners when first place is shared (winner_id is the first of them).
      * @return bool True on success.
      */
-    public function upsert( $event_id, $competition_id, $winner_id = null, $winner_text = null ) {
+    public function upsert( $event_id, $competition_id, $winner_id = null, $winner_text = null, $is_manual = false, array $winner_ids = array() ) {
         $event_id       = (int) $event_id;
         $competition_id = (int) $competition_id;
         $winner_id_val  = $winner_id ? (int) $winner_id : null;
         $winner_text_val = ( null !== $winner_text && '' !== $winner_text )
             ? sanitize_text_field( (string) $winner_text )
             : null;
+
+        $winner_ids_val = count( $winner_ids ) > 1 ? implode( ',', array_map( 'intval', $winner_ids ) ) : null;
 
         $existing = $this->get_by_event_and_competition( $event_id, $competition_id );
 
@@ -97,13 +101,15 @@ class CompetitionWinnerRepository extends AbstractRepository {
                 array(
                     'winner_id'   => $winner_id_val,
                     'winner_text' => $winner_text_val,
+                    'winner_ids'  => $winner_ids_val,
+                    'is_manual'   => $is_manual ? 1 : 0,
                     'updated_at'  => current_time( 'mysql' ),
                 ),
                 array(
                     'event_id'       => $event_id,
                     'competition_id' => $competition_id,
                 ),
-                array( '%d', '%s', '%s' ),
+                array( '%d', '%s', '%s', '%d', '%s' ),
                 array( '%d', '%d' )
             );
         } else {
@@ -114,12 +120,41 @@ class CompetitionWinnerRepository extends AbstractRepository {
                     'competition_id' => $competition_id,
                     'winner_id'      => $winner_id_val,
                     'winner_text'    => $winner_text_val,
+                    'winner_ids'     => $winner_ids_val,
+                    'is_manual'      => $is_manual ? 1 : 0,
                 ),
-                array( '%d', '%d', '%d', '%s' )
+                array( '%d', '%d', '%d', '%s', '%s', '%d' )
             );
         }
 
         return false !== $result;
+    }
+
+    /**
+     * Get all participant IDs of a winner record (several when first place is shared).
+     *
+     * @param object $row Winner record.
+     * @return int[]
+     */
+    public static function winner_ids( $row ) {
+        if ( ! empty( $row->winner_ids ) ) {
+            return array_values( array_filter( array_map( 'intval', explode( ',', $row->winner_ids ) ) ) );
+        }
+
+        return ! empty( $row->winner_id ) ? array( (int) $row->winner_id ) : array();
+    }
+
+    /**
+     * Get winner records in which a participant is a (shared) winner.
+     *
+     * @param int $participant_id Participant ID.
+     * @return array
+     */
+    public function get_all_for_participant( $participant_id ) {
+        return $this->get_results(
+            'SELECT * FROM ' . $this->table() . ' WHERE winner_id = %d OR FIND_IN_SET( %d, winner_ids )',
+            array( (int) $participant_id, (int) $participant_id )
+        );
     }
 
     /**

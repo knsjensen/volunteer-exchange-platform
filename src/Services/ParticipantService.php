@@ -583,12 +583,20 @@ class ParticipantService extends AbstractService {
             return false;
         }
 
-        return $this->run_guarded(
+        $participant = $this->get_by_id( $participant_id );
+
+        $deleted = $this->run_guarded(
             function () use ( $participant_id ) {
                 return $this->repository->delete_participant( (int) $participant_id );
             },
             false
         );
+
+        if ( $deleted && $participant ) {
+            do_action( 'vep_participant_deleted', (int) $participant_id, (int) $participant->event_id );
+        }
+
+        return $deleted;
     }
 
     /**
@@ -655,7 +663,8 @@ class ParticipantService extends AbstractService {
                     return false;
                 }
 
-                if ( ! $participant->is_approved ) {
+                // A participant approved before keeps the number (printed signs etc.).
+                if ( ! $participant->is_approved && (int) $participant->participant_number <= 0 ) {
                     $next_number = $this->repository->get_next_participant_number( (int) $participant->event_id );
                     return $this->repository->set_approval( (int) $participant_id, 1, $next_number );
                 }

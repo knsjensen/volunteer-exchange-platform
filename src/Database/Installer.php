@@ -201,6 +201,9 @@ class Installer {
         ) $charset_collate;";
         dbDelta($sql_competitions);
 
+        // 1.2.0: must run before dbDelta adds the columns with their defaults.
+        $this->upgrade_competition_winners_table();
+
         // Create vep_competition_winners table (per-event winner data)
         $table_competition_winners = $wpdb->prefix . 'vep_competition_winners';
         $sql_competition_winners = "CREATE TABLE $table_competition_winners (
@@ -208,7 +211,9 @@ class Installer {
             event_id bigint(20) UNSIGNED NOT NULL,
             competition_id bigint(20) UNSIGNED NOT NULL,
             winner_id bigint(20) UNSIGNED DEFAULT NULL,
+            winner_ids text DEFAULT NULL,
             winner_text varchar(255) DEFAULT NULL,
+            is_manual tinyint(1) NOT NULL DEFAULT 0,
             created_at datetime DEFAULT CURRENT_TIMESTAMP,
             updated_at datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
@@ -220,6 +225,46 @@ class Installer {
 
         // Update version
         update_option('vep_db_version', VEP_DB_VERSION);
+    }
+
+    /**
+     * 1.2.0: add shared winners (winner_ids) and manual/automatic (is_manual).
+     *
+     * Called from install(), so it also runs when the plugin is updated by
+     * deactivating and reactivating it. Whether an existing winner was picked by
+     * hand is unknown, so existing rows are marked manual and never overwritten.
+     *
+     * @return void
+     */
+    private function upgrade_competition_winners_table() {
+        global $wpdb;
+
+        $table        = $wpdb->prefix . 'vep_competition_winners';
+        $participants = $wpdb->prefix . 'vep_participants';
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Schema migration; table names are from $wpdb->prefix.
+        if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) {
+            return;
+        }
+
+        if ( ! $wpdb->get_var( "SHOW COLUMNS FROM $table LIKE 'is_manual'" ) ) {
+            // The default fills existing rows in the same statement as the column is added.
+            $wpdb->query( "ALTER TABLE $table ADD COLUMN is_manual tinyint(1) NOT NULL DEFAULT 1 AFTER winner_text" );
+            $wpdb->query( "ALTER TABLE $table ALTER COLUMN is_manual SET DEFAULT 0" );
+
+            // Winners pointing at deleted participants block a new winner.
+            $wpdb->query(
+                "DELETE w FROM $table w
+                 LEFT JOIN $participants p ON p.id = w.winner_id
+                 WHERE w.winner_id IS NOT NULL AND p.id IS NULL
+                   AND ( w.winner_text IS NULL OR w.winner_text = '' )"
+            );
+        }
+
+        if ( ! $wpdb->get_var( "SHOW COLUMNS FROM $table LIKE 'winner_ids'" ) ) {
+            $wpdb->query( "ALTER TABLE $table ADD COLUMN winner_ids text DEFAULT NULL AFTER winner_id" );
+        }
+        // phpcs:enable
     }
 
     /**

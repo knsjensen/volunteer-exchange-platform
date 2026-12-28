@@ -58,6 +58,21 @@ class AgreementHandler {
         $this->participant_service = $participant_service ?: new ParticipantService();
         add_action('wp_ajax_vep_create_agreement', array($this, 'create'));
         add_action('wp_ajax_nopriv_vep_create_agreement', array($this, 'create'));
+        add_action('wp_ajax_vep_get_frontend_nonce', array($this, 'get_frontend_nonce'));
+        add_action('wp_ajax_nopriv_vep_get_frontend_nonce', array($this, 'get_frontend_nonce'));
+    }
+
+    /**
+     * Return a fresh nonce for the frontend forms.
+     *
+     * The nonce printed in the page may have expired when the page comes from a
+     * cache or has been open for a long time. Other sites cannot read this response.
+     *
+     * @return void
+     */
+    public function get_frontend_nonce() {
+        nocache_headers();
+        wp_send_json_success( array( 'nonce' => wp_create_nonce( 'vep_frontend_nonce' ) ) );
     }
 
     /**

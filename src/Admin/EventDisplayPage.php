@@ -9,6 +9,7 @@
 
 namespace VolunteerExchangePlatform\Admin;
 
+use VolunteerExchangePlatform\Services\DisplaySettings;
 use VolunteerExchangePlatform\Services\EventService;
 
 // Exit if accessed directly
@@ -279,33 +280,26 @@ class EventDisplayPage {
         // Event end time uses active event end_date as the single source of truth.
         $event_end_datetime = '';
         $event_end_datetime_input = '';
-        $display_title = get_option('vep_display_title', '');
-        $display_mode = get_option('vep_display_mode', 'leaderboard');
-        if ( ! in_array( $display_mode, array( 'leaderboard', 'recent_agreements', 'none' ), true ) ) {
-            $display_mode = 'leaderboard';
-        }
+        $active_event = $this->event_service->get_active_event();
+        $settings     = DisplaySettings::get_all( $active_event );
 
-        $background_type = get_option('vep_display_background_type', 'gradient');
-        if ( ! in_array( $background_type, array( 'solid', 'gradient' ), true ) ) {
-            $background_type = 'gradient';
-        }
-
-        $solid_color = $this->sanitize_hex_color_with_fallback( get_option('vep_display_background_solid_color', '#1e3c72'), '#1e3c72' );
-        $gradient_color_1 = $this->sanitize_hex_color_with_fallback( get_option('vep_display_background_gradient_color_1', '#db870f'), '#db870f' );
-        $gradient_color_2 = $this->sanitize_hex_color_with_fallback( get_option('vep_display_background_gradient_color_2', '#db870f'), '#db870f' );
-        $gradient_color_3 = $this->sanitize_hex_color_with_fallback( get_option('vep_display_background_gradient_color_3', '#b014db'), '#b014db' );
-        $gradient_stop_1 = $this->sanitize_percentage( get_option('vep_display_background_gradient_stop_1', 10), 10 );
-        $gradient_stop_2 = $this->sanitize_percentage( get_option('vep_display_background_gradient_stop_2', 47), 47 );
-        $gradient_stop_3 = $this->sanitize_percentage( get_option('vep_display_background_gradient_stop_3', 85), 85 );
-        $gradient_angle = $this->sanitize_degrees( get_option('vep_display_background_gradient_angle', 128), 128 );
-        $display_text_color = $this->sanitize_hex_color_with_fallback( get_option('vep_display_text_color', '#ffffff'), '#ffffff' );
+        $display_title      = get_option( 'vep_display_title', '' );
+        $display_mode       = $settings['mode'];
+        $background_type    = $settings['background_type'];
+        $solid_color        = $settings['solid_color'];
+        $gradient_color_1   = $settings['gradient_color_1'];
+        $gradient_color_2   = $settings['gradient_color_2'];
+        $gradient_color_3   = $settings['gradient_color_3'];
+        $gradient_stop_1    = $settings['gradient_stop_1'];
+        $gradient_stop_2    = $settings['gradient_stop_2'];
+        $gradient_stop_3    = $settings['gradient_stop_3'];
+        $gradient_angle     = $settings['gradient_angle'];
+        $display_text_color = $settings['text_color'];
+        $closing_text       = $settings['closing_text'];
+        $time_up_text       = $settings['time_up_text'];
+        $hide_buttons       = $settings['hide_buttons'];
+        $show_competitions  = $settings['show_competitions'];
         $auto_switch_stats  = (bool) get_option( 'vep_display_auto_switch_stats', 0 );
-        $closing_text       = (string) get_option( 'vep_display_closing_text', '' );
-        $closing_text       = $closing_text !== '' ? $closing_text : __( 'Tak for denne gang', 'volunteer-exchange-platform' );
-        $time_up_text       = (string) get_option( 'vep_display_time_up_text', '' );
-        $time_up_text       = $time_up_text !== '' ? $time_up_text : __( 'Tiden er gået', 'volunteer-exchange-platform' );
-        $hide_buttons       = (bool) get_option( 'vep_display_hide_buttons', 1 );
-        $show_competitions  = (bool) get_option( 'vep_display_show_competitions', 1 );
 
         if ( 'recent_agreements' === $display_mode ) {
             $right_panel_title = __( 'Latest Agreements', 'volunteer-exchange-platform' );
@@ -314,8 +308,7 @@ class EventDisplayPage {
         }
         $message = filter_input( INPUT_GET, 'message', FILTER_SANITIZE_FULL_SPECIAL_CHARS );
 
-        // Get active event and surface its end_date in the event end time field.
-        $active_event = $this->event_service->get_active_event();
+        // Surface the active event's end_date in the event end time field.
         if ( $active_event && isset( $active_event->end_date ) ) {
             $normalized_event_end = $this->normalize_datetime_value( (string) $active_event->end_date );
             if ( false !== $normalized_event_end ) {
@@ -689,18 +682,7 @@ class EventDisplayPage {
                                 data-event-end-ts="<?php echo esc_attr( (string) $event_end_ts ); ?>"
                                 data-server-now="<?php echo esc_attr( (string) $server_now_ms ); ?>"
                                 data-event-id="<?php echo esc_attr($active_event->id); ?>"
-                                data-display-mode="<?php echo esc_attr($display_mode); ?>"
-                                data-display-title="<?php echo esc_attr($display_title ? $display_title : $active_event->name); ?>"
-                                data-background-type="<?php echo esc_attr($background_type); ?>"
-                                data-background-solid-color="<?php echo esc_attr($solid_color); ?>"
-                                data-background-gradient-color-1="<?php echo esc_attr($gradient_color_1); ?>"
-                                data-background-gradient-color-2="<?php echo esc_attr($gradient_color_2); ?>"
-                                data-background-gradient-color-3="<?php echo esc_attr($gradient_color_3); ?>"
-                                data-background-gradient-stop-1="<?php echo esc_attr( (string) $gradient_stop_1 ); ?>"
-                                data-background-gradient-stop-2="<?php echo esc_attr( (string) $gradient_stop_2 ); ?>"
-                                data-background-gradient-stop-3="<?php echo esc_attr( (string) $gradient_stop_3 ); ?>"
-                                data-background-gradient-angle="<?php echo esc_attr( (string) $gradient_angle ); ?>"
-                                data-text-color="<?php echo esc_attr($display_text_color); ?>"
+                                data-settings="<?php echo esc_attr( wp_json_encode( $settings ) ); ?>"
                                 data-auto-switch-stats="<?php echo $auto_switch_stats ? '1' : '0'; ?>"
                                 style="margin-top: 10px;">
                             <span class="dashicons dashicons-visibility"></span>
@@ -828,6 +810,13 @@ class EventDisplayPage {
                 'reenterFullscreen' => __( 'Re-enter fullscreen', 'volunteer-exchange-platform' ),
                 'confirmCloseHint'  => __( 'Click again to close the display', 'volunteer-exchange-platform' ),
                 'connectionLost'    => __( 'Connection to the server was lost. Trying to reconnect…', 'volunteer-exchange-platform' ),
+                'winnerIs'          => __( 'Vinderen er:', 'volunteer-exchange-platform' ),
+                'winnersAre'        => __( 'Vinderne er:', 'volunteer-exchange-platform' ),
+                'sharedFirstPlace'  => __( 'Shared first place', 'volunteer-exchange-platform' ),
+                'noScreen'          => __( 'No screen connected. A screen that is opened again continues from here.', 'volunteer-exchange-platform' ),
+                'resumeQuestion'    => __( 'The display was open when you left this page. Resume it?', 'volunteer-exchange-platform' ),
+                'resume'            => __( 'Resume display', 'volunteer-exchange-platform' ),
+                'dismiss'           => __( 'No, leave it closed', 'volunteer-exchange-platform' ),
                 'secondsShort'      => __( '%d sec.', 'volunteer-exchange-platform' ),
                 'minutesShort'      => __( '%d min.', 'volunteer-exchange-platform' ),
                 'stats'             => array(
@@ -952,7 +941,7 @@ class EventDisplayPage {
                     <!-- Winner View -->
                     <div id="vep-winner-view" class="vep-view" style="display: none;">
                         <div class="vep-winner-inner">
-                            <div class="vep-winner-label"><u><?php esc_html_e( 'Vinderen er:', 'volunteer-exchange-platform' ); ?></u></div>
+                            <div class="vep-winner-label"><u id="vep-winner-label"><?php esc_html_e( 'Vinderen er:', 'volunteer-exchange-platform' ); ?></u></div>
                             <div id="vep-winner-name" class="vep-winner-name"></div>
                         </div>
                     </div>

@@ -299,6 +299,22 @@ Når der laves ændringer i pluginet, følg denne korte checkliste:
 5. **Direkte adgang**: Loadbare PHP-filer skal have `ABSPATH`-guard.
 6. **Validering**: Kør `php -l` på ændrede filer før deploy.
 
+### Mails og cron
+Mails sendes fra en kø via WordPress' cron, som kun kører, når nogen besøger siden. For stabil
+udsendelse bør serveren selv kalde cron hvert minut:
+
+1. Tilføj i `wp-config.php`: `define( 'DISABLE_WP_CRON', true );`
+2. Opret et cronjob på serveren (ret adressen):
+```
+* * * * * curl -s https://eksempel.dk/wp-cron.php?doing_wp_cron > /dev/null 2>&1
+```
+
+Hver kørsel sender op til 50 mails og stopper senest efter ca. 40 sekunder. Det kan ændres med filtrene
+`vep_transactional_email_max_jobs_per_run` og `vep_transactional_email_time_budget`.
+
+### Automatiske tests
+Se `tests/README.md`.
+
 ### Hooks & Filters
 Pluginet bruger standard WordPress hooks.
 Custom hooks kan tilføjes i fremtidige versioner.

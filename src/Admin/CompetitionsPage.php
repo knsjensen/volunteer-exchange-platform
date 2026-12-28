@@ -291,7 +291,6 @@ class CompetitionsPage {
         $updated = $this->competition_service->set_winner( $competition_id, $winner_id > 0 ? $winner_id : null, $event_id );
 
         if ( false !== $updated ) {
-            \VolunteerExchangePlatform\Ajax\EventDisplayHandler::flush_competition_cache( $event_id );
             wp_send_json_success( array( 'message' => esc_html__( 'Winner set successfully', 'volunteer-exchange-platform' ) ) );
         } else {
             wp_send_json_error( array( 'message' => esc_html__( 'Failed to set winner', 'volunteer-exchange-platform' ) ) );
@@ -462,6 +461,7 @@ class CompetitionsPage {
         }
 
         $participants = $this->participant_service->get_approved_for_event_with_type( $active_event->id );
+        $this->competition_service->enrich_competitions_with_winners( array( $competition ), $active_event->id );
         $competition = $this->competition_service->get_competition_with_label( $competition );
         ?>
         <div class="wrap">
@@ -507,9 +507,12 @@ class CompetitionsPage {
                         <td>
                             <div class="vep-competition-winner-field">
                                 <select name="winner_id" id="winner_id" class="regular-text vep-choices">
-                                    <option value=""><?php esc_html_e( 'Automatic', 'volunteer-exchange-platform' ); ?></option>
+                                    <option value=""><?php
+                                        $automatic_names = $competition->is_manual ? '' : $this->get_winner_names( $competition );
+                                        echo esc_html( __( 'Automatic', 'volunteer-exchange-platform' ) . ( '' !== $automatic_names ? ': ' . $automatic_names : '' ) );
+                                    ?></option>
                                     <?php foreach ( $participants as $participant ) : ?>
-                                        <option value="<?php echo intval( $participant->id ); ?>" <?php selected( $competition->winner_id, $participant->id ); ?>>
+                                        <option value="<?php echo intval( $participant->id ); ?>" <?php selected( $competition->is_manual && (int) $competition->winner_id === (int) $participant->id ); ?>>
                                             <?php echo esc_html( $participant->organization_name ); ?>
                                         </option>
                                     <?php endforeach; ?>
@@ -614,7 +617,8 @@ class CompetitionsPage {
             if ( $updated ) {
                 if ( 'text' === $winner_input_type ) {
                     $this->competition_service->set_winner_text( $competition_id, $winner_text, $active_event->id );
-                } else {
+                } elseif ( $winner_id > 0 || ! $this->competition_service->has_automatic_winner( $competition_id, $active_event->id ) ) {
+                    // "Automatic" with an automatic winner in place: leave it alone.
                     $this->competition_service->set_winner( $competition_id, $winner_id > 0 ? $winner_id : null, $active_event->id );
                 }
             }
@@ -739,10 +743,27 @@ class CompetitionsPage {
             return '<em>' . esc_html__( 'No winner set', 'volunteer-exchange-platform' ) . '</em>';
         }
 
-        $winner = $this->participant_service->get_by_id( (int) $competition->winner_id );
-        $winner_name = $winner && ! empty( $winner->organization_name ) ? $winner->organization_name : __( 'Unknown participant', 'volunteer-exchange-platform' );
+        $label = count( $competition->winner_ids ) > 1
+            ? __( 'Shared first place:', 'volunteer-exchange-platform' )
+            : __( 'Winner:', 'volunteer-exchange-platform' );
 
-        return '<strong>' . esc_html__( 'Winner:', 'volunteer-exchange-platform' ) . '</strong> ' . esc_html( $winner_name );
+        return '<strong>' . esc_html( $label ) . '</strong> ' . esc_html( $this->get_winner_names( $competition ) );
+    }
+
+    /**
+     * Get the winner names of a competition, comma separated.
+     *
+     * @param object $competition Competition object with winner_ids.
+     * @return string
+     */
+    private function get_winner_names( $competition ) {
+        $names = array();
+        foreach ( $competition->winner_ids as $winner_id ) {
+            $winner  = $this->participant_service->get_by_id( $winner_id );
+            $names[] = $winner && ! empty( $winner->organization_name ) ? $winner->organization_name : __( 'Unknown participant', 'volunteer-exchange-platform' );
+        }
+
+        return implode( ', ', $names );
     }
 }
 

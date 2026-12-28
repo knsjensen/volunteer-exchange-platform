@@ -1059,7 +1059,9 @@ table.wp-list-table td.column-agreements_count {
 
 .vep-winner-name {
     color: var(--vep-display-text-color, #ffffff);
-    font-size: clamp(4rem, 8vw, 9rem);
+    /* One name per line; shrinks so a shared first place fits the screen. */
+    white-space: pre-line;
+    font-size: min(clamp(4rem, 8vw, 9rem), calc(55vh / (var(--vep-winner-count, 1) * 1.15)));
     font-weight: 700;
     line-height: 1.15;
     text-shadow: 2px 4px 12px rgba(0, 0, 0, 0.35);

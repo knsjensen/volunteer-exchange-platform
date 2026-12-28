@@ -412,7 +412,7 @@ class EventRepository extends AbstractRepository {
             "SELECT COUNT(*)
              FROM {$agreements_table} a
              INNER JOIN {$events_table} e ON e.id = a.event_id
-             WHERE a.event_id = %d AND a.created_at <= e.end_date",
+             WHERE a.event_id = %d AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'",
             array( $event_id )
         );
     }
@@ -433,7 +433,7 @@ class EventRepository extends AbstractRepository {
             "SELECT p.id, p.organization_name, p.logo_url, COUNT(DISTINCT a.id) as agreement_count
              FROM {$participants_table} p
              INNER JOIN {$events_table} e ON e.id = p.event_id
-             LEFT JOIN {$agreements_table} a ON (a.participant1_id = p.id OR a.participant2_id = p.id) AND a.event_id = %d AND a.created_at <= e.end_date
+             LEFT JOIN {$agreements_table} a ON (a.participant1_id = p.id OR a.participant2_id = p.id) AND a.event_id = %d AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              WHERE p.event_id = %d AND p.is_approved = 1
              GROUP BY p.id, p.organization_name, p.logo_url
              HAVING agreement_count > 0
@@ -468,7 +468,7 @@ class EventRepository extends AbstractRepository {
              FROM {$agreements_table} a
              INNER JOIN {$events_table} e ON e.id = a.event_id
              WHERE a.event_id = %d
-               AND a.created_at <= e.end_date
+               AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              GROUP BY minute_offset
              ORDER BY minute_offset ASC",
             array( $start_date, (int) $event_id )
@@ -495,7 +495,7 @@ class EventRepository extends AbstractRepository {
              INNER JOIN {$events_table} e ON e.id = a.event_id
              WHERE a.event_id = %d
                AND a.created_at >= %s
-               AND a.created_at <= e.end_date",
+               AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'",
             array( $start_date, (int) $event_id, $start_date )
         );
 
@@ -511,7 +511,7 @@ class EventRepository extends AbstractRepository {
      *
      * Only agreements created at or before the event end_date count (end_date is
      * final). There is no lower bound on start_date here; the service applies it
-     * only where the business rules ask for it. Status is deliberately ignored.
+     * only where the business rules ask for it. Cancelled agreements never count.
      * One indexed query (event_id) returns the compact rows the service needs.
      *
      * @param int $event_id Event ID.
@@ -526,7 +526,7 @@ class EventRepository extends AbstractRepository {
              FROM {$agreements_table} a
              INNER JOIN {$events_table} e ON e.id = a.event_id
              WHERE a.event_id = %d
-               AND a.created_at <= e.end_date
+               AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              ORDER BY a.created_at ASC, a.id ASC",
             array( (int) $event_id )
         );
@@ -578,7 +578,7 @@ class EventRepository extends AbstractRepository {
              LEFT JOIN {$participants_table} p1 ON a.participant1_id = p1.id
              LEFT JOIN {$participants_table} p2 ON a.participant2_id = p2.id
              INNER JOIN {$events_table} e ON e.id = a.event_id
-             WHERE a.event_id = %d AND a.created_at <= e.end_date
+             WHERE a.event_id = %d AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              ORDER BY a.created_at DESC
              LIMIT %d",
             array( $event_id, (int) $limit )
@@ -602,7 +602,7 @@ class EventRepository extends AbstractRepository {
              LEFT JOIN {$participants_table} p1 ON a.participant1_id = p1.id
              LEFT JOIN {$participants_table} p2 ON a.participant2_id = p2.id
              INNER JOIN {$events_table} e ON e.id = a.event_id
-             WHERE a.event_id = %d AND a.created_at <= e.end_date
+             WHERE a.event_id = %d AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              ORDER BY a.created_at ASC LIMIT 1",
             array( $event_id )
         );
@@ -625,7 +625,7 @@ class EventRepository extends AbstractRepository {
              LEFT JOIN {$participants_table} p1 ON a.participant1_id = p1.id
              LEFT JOIN {$participants_table} p2 ON a.participant2_id = p2.id
              INNER JOIN {$events_table} e ON e.id = a.event_id
-             WHERE a.event_id = %d AND a.created_at <= e.end_date
+             WHERE a.event_id = %d AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              ORDER BY a.created_at DESC LIMIT 1",
             array( $event_id )
         );
@@ -650,70 +650,9 @@ class EventRepository extends AbstractRepository {
              INNER JOIN {$events_table} e ON a.event_id = e.id
              WHERE a.event_id = %d
              AND a.created_at >= DATE_SUB(e.end_date, INTERVAL 1 MINUTE)
-             AND a.created_at <= e.end_date
+             AND a.created_at <= e.end_date AND COALESCE(a.status, '') <> 'cancelled'
              ORDER BY a.created_at DESC LIMIT 1",
             array( $event_id )
-        );
-    }
-
-    /**
-     * Get participant with most agreements for an event.
-     *
-     * @param int $event_id Event ID.
-     * @return object|null
-     */
-    public function get_participant_with_most_agreements( $event_id ) {
-        $agreements_table = $this->wpdb->prefix . 'vep_agreements';
-        $participants_table = $this->wpdb->prefix . 'vep_participants';
-        $events_table = $this->table();
-
-        return $this->get_row(
-            "SELECT p.*, COUNT(DISTINCT a.id) as agreement_count
-             FROM {$participants_table} p
-             INNER JOIN {$events_table} e ON e.id = p.event_id
-             LEFT JOIN {$agreements_table} a ON (a.participant1_id = p.id OR a.participant2_id = p.id) AND a.event_id = %d AND a.created_at <= e.end_date
-             WHERE p.event_id = %d AND p.is_approved = 1
-             GROUP BY p.id
-             ORDER BY agreement_count DESC LIMIT 1",
-            array( $event_id, $event_id )
-        );
-    }
-
-    /**
-     * Get participant with shortest time between their agreements.
-     *
-     * @param int $event_id Event ID.
-     * @return object|null
-     */
-    public function get_participant_shortest_time_between_agreements( $event_id ) {
-        $agreements_table = $this->wpdb->prefix . 'vep_agreements';
-        $participants_table = $this->wpdb->prefix . 'vep_participants';
-        $events_table = $this->table();
-
-        return $this->get_row(
-            "SELECT p.*
-             FROM {$participants_table} p
-             INNER JOIN {$events_table} e ON e.id = p.event_id
-             WHERE p.event_id = %d AND p.is_approved = 1
-             AND p.id IN (
-                SELECT a1.participant1_id
-                FROM {$agreements_table} a1
-                WHERE a1.event_id = %d AND a1.created_at <= e.end_date
-                UNION
-                SELECT a2.participant2_id
-                FROM {$agreements_table} a2
-                WHERE a2.event_id = %d AND a2.created_at <= e.end_date
-             )
-             ORDER BY (
-                SELECT MIN(TIMESTAMPDIFF(SECOND, 
-                    (SELECT MAX(created_at) FROM {$agreements_table} WHERE event_id = %d AND (participant1_id = p.id OR participant2_id = p.id) AND created_at < a.created_at),
-                    a.created_at
-                ))
-                FROM {$agreements_table} a
-                WHERE a.event_id = %d AND a.created_at <= e.end_date AND (a.participant1_id = p.id OR a.participant2_id = p.id)
-             ) ASC
-             LIMIT 1",
-            array( $event_id, $event_id, $event_id, $event_id, $event_id )
         );
     }
 

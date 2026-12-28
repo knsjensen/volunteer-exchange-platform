@@ -206,7 +206,6 @@ class CompetitionHandler {
         $result = $this->competition_service->reset_all_winners_for_event( $active_event->id );
 
         if ( $result ) {
-            \VolunteerExchangePlatform\Ajax\EventDisplayHandler::flush_competition_cache( $active_event->id );
             wp_send_json_success( array( 'message' => __( 'All winners reset successfully', 'volunteer-exchange-platform' ) ) );
         } else {
             wp_send_json_error( array( 'message' => __( 'Failed to reset winners', 'volunteer-exchange-platform' ) ) );
@@ -243,7 +242,6 @@ class CompetitionHandler {
         $result = $this->competition_service->set_winner_text( $competition_id, $winner_text, (int) $active_event->id );
 
         if ( false !== $result ) {
-            \VolunteerExchangePlatform\Ajax\EventDisplayHandler::flush_competition_cache( $active_event->id );
             wp_send_json_success( array( 'message' => __( 'Winner set successfully', 'volunteer-exchange-platform' ) ) );
         } else {
             wp_send_json_error( array( 'message' => __( 'Failed to set winner', 'volunteer-exchange-platform' ) ) );

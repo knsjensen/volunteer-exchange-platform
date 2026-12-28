@@ -10,6 +10,7 @@
 namespace VolunteerExchangePlatform\Ajax;
 
 use VolunteerExchangePlatform\Services\CompetitionService;
+use VolunteerExchangePlatform\Services\DisplaySettings;
 use VolunteerExchangePlatform\Services\EventService;
 use VolunteerExchangePlatform\Services\ParticipantService;
 
@@ -192,15 +193,19 @@ class EventDisplayHandler {
         $competitions = $this->competition_service->get_competitions_for_event( $event_id );
 
         foreach ( $competitions as $competition ) {
-            $competition->winner_name = '';
+            $competition->winner_names = array();
             if ( isset( $competition->winner_input_type ) && 'text' === $competition->winner_input_type && ! empty( $competition->winner_text ) ) {
-                $competition->winner_name = (string) $competition->winner_text;
-            } elseif ( ! empty( $competition->winner_id ) ) {
-                $participant = $this->participant_service->get_by_id( (int) $competition->winner_id );
-                if ( $participant && ! empty( $participant->organization_name ) ) {
-                    $competition->winner_name = (string) $participant->organization_name;
+                $competition->winner_names[] = (string) $competition->winner_text;
+            } else {
+                // Several winners when first place is shared.
+                foreach ( $competition->winner_ids as $winner_id ) {
+                    $participant = $this->participant_service->get_by_id( $winner_id );
+                    if ( $participant && ! empty( $participant->organization_name ) ) {
+                        $competition->winner_names[] = (string) $participant->organization_name;
+                    }
                 }
             }
+            $competition->winner_name = implode( "\n", $competition->winner_names );
         }
 
         return $competitions;
@@ -222,9 +227,10 @@ class EventDisplayHandler {
             }
 
             $summaries[] = array(
-                'title'       => isset( $competition->title ) ? sanitize_text_field( (string) $competition->title ) : '',
-                'winner_name' => sanitize_text_field( (string) $competition->winner_name ),
-                'index'       => count( $summaries ),
+                'competition_id' => (int) $competition->id,
+                'title'          => isset( $competition->title ) ? sanitize_text_field( (string) $competition->title ) : '',
+                'winner_name'    => sanitize_text_field( implode( ', ', $competition->winner_names ) ),
+                'index'          => count( $summaries ),
             );
         }
 
@@ -350,10 +356,7 @@ class EventDisplayHandler {
         }
         set_transient( $guard, 1, 'ended' === $timing['phase'] ? 60 : 10 );
 
-        $selected = $this->competition_service->auto_select_winners_for_event( (int) $event_id );
-        if ( ! empty( $selected ) ) {
-            delete_transient( 'vep_display_comp_summary_' . (int) $event_id );
-        }
+        $this->competition_service->auto_select_winners_for_event( (int) $event_id );
     }
 
     /**
@@ -452,21 +455,40 @@ class EventDisplayHandler {
     /**
      * Public (client-facing) shape of a state.
      *
-     * @param array|null $state State.
+     * The winner shown is identified by its competition ID. The position in the
+     * winner list is resolved here because it shifts when other winners are added.
+     *
+     * @param array|null $state    State.
+     * @param int        $event_id Event ID.
      * @return array|null
      */
-    private function public_state( $state ) {
+    private function public_state( $state, $event_id ) {
         if ( ! is_array( $state ) ) {
             return null;
         }
 
+        $view           = (string) $state['view'];
+        $competition_id = isset( $state['competition_id'] ) ? (int) $state['competition_id'] : 0;
+        $winner_index   = isset( $state['winner_index'] ) ? (int) $state['winner_index'] : 0;
+
+        if ( 'winner' === $view ) {
+            $summary = $this->find_competition_summary( $event_id, $competition_id, $winner_index );
+            if ( $summary ) {
+                $competition_id = $summary['competition_id'];
+                $winner_index   = $summary['index'];
+            } else {
+                $view = 'competitions'; // The competition no longer has a winner.
+            }
+        }
+
         return array(
-            'view'         => (string) $state['view'],
-            'winner_index' => isset( $state['winner_index'] ) ? (int) $state['winner_index'] : 0,
-            'auto'         => ! empty( $state['auto'] ),
-            'seq'          => (int) $state['seq'],
-            'gen'          => (string) $state['gen'],
-            'updated_at'   => isset( $state['updated_at'] ) ? (int) $state['updated_at'] : 0,
+            'view'           => $view,
+            'competition_id' => $competition_id,
+            'winner_index'   => $winner_index,
+            'auto'           => ! empty( $state['auto'] ),
+            'seq'            => (int) $state['seq'],
+            'gen'            => (string) $state['gen'],
+            'updated_at'     => isset( $state['updated_at'] ) ? (int) $state['updated_at'] : 0,
         );
     }
 
@@ -564,23 +586,25 @@ class EventDisplayHandler {
         $timing   = $this->get_event_timing( $event_id );
         $screens  = $this->count_active_screens( $event_id );
 
-        if ( $screens < 1 ) {
+        $state    = $this->public_state( $this->read_state( $event_id, $timing ? $timing['end_ts'] : 0 ), $event_id );
+
+        // Without screens the box is only useful when a presentation is under way.
+        if ( $screens < 1 && ! $state ) {
             wp_send_json_success( array_merge( array( 'active' => false, 'screens' => 0 ), $this->timing_payload( $timing ) ) );
             return;
         }
 
-        $state        = $this->read_state( $event_id, $timing ? $timing['end_ts'] : 0 );
         $competitions = $this->get_cached_competition_summaries( $event_id );
 
         wp_send_json_success( array_merge(
             array(
-                'active'        => true,
+                'active'        => $screens > 0,
                 'screens'       => $screens,
-                'view'          => $state ? (string) $state['view'] : 'countdown',
-                'winner_index'  => $state && isset( $state['winner_index'] ) ? (int) $state['winner_index'] : 0,
+                'view'          => $state ? $state['view'] : 'countdown',
+                'winner_index'  => $state ? $state['winner_index'] : 0,
                 'total_winners' => count( $competitions ),
                 'competitions'  => $competitions,
-                'seq'           => $state ? (int) $state['seq'] : 0,
+                'seq'           => $state ? $state['seq'] : 0,
             ),
             $this->timing_payload( $timing )
         ) );
@@ -602,6 +626,30 @@ class EventDisplayHandler {
         $summaries = $this->get_display_competition_summaries( $event_id );
         set_transient( $key, $summaries, 5 );
         return $summaries;
+    }
+
+    /**
+     * Find a competition in the winner list by ID, or by position when no ID is known.
+     *
+     * @param int $event_id       Event ID.
+     * @param int $competition_id Competition ID (0 = use the position).
+     * @param int $index          Position in the winner list.
+     * @return array|null
+     */
+    private function find_competition_summary( $event_id, $competition_id, $index ) {
+        $summaries = $this->get_cached_competition_summaries( $event_id );
+
+        if ( $competition_id <= 0 ) {
+            return $summaries ? $summaries[ max( 0, min( $index, count( $summaries ) - 1 ) ) ] : null;
+        }
+
+        foreach ( $summaries as $summary ) {
+            if ( $competition_id === $summary['competition_id'] ) {
+                return $summary;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -630,14 +678,18 @@ class EventDisplayHandler {
         }
         $view = $views[ $action ];
 
-        $winner_index = isset( $_POST['winner_index'] ) ? absint( wp_unslash( $_POST['winner_index'] ) ) : 0;
+        $competition_id = 0;
         if ( 'winner' === $view ) {
-            $total = count( $this->get_cached_competition_summaries( $event_id ) );
-            if ( $total > 0 ) {
-                $winner_index = min( $winner_index, $total - 1 );
+            $summary = $this->find_competition_summary(
+                $event_id,
+                isset( $_POST['competition_id'] ) ? absint( wp_unslash( $_POST['competition_id'] ) ) : 0,
+                isset( $_POST['winner_index'] ) ? absint( wp_unslash( $_POST['winner_index'] ) ) : 0
+            );
+            if ( $summary ) {
+                $competition_id = $summary['competition_id'];
+            } else {
+                $view = 'competitions';
             }
-        } else {
-            $winner_index = 0;
         }
 
         $timing = $this->get_event_timing( $event_id );
@@ -646,22 +698,22 @@ class EventDisplayHandler {
 
         $new_state = $this->cas_update_json(
             $this->state_option_name( $event_id ),
-            static function ( $current ) use ( $self, $view, $winner_index, $end_ts ) {
+            static function ( $current ) use ( $self, $view, $competition_id, $end_ts ) {
                 $valid = $self->is_valid_state( $current, $end_ts );
                 return array(
-                    'gen'          => $valid ? (string) $current['gen'] : wp_generate_password( 8, false, false ),
-                    'seq'          => $valid ? (int) $current['seq'] + 1 : 1,
-                    'view'         => $view,
-                    'winner_index' => $winner_index,
-                    'auto'         => false,
-                    'end_ts'       => $end_ts,
-                    'updated_at'   => time(),
+                    'gen'            => $valid ? (string) $current['gen'] : wp_generate_password( 8, false, false ),
+                    'seq'            => $valid ? (int) $current['seq'] + 1 : 1,
+                    'view'           => $view,
+                    'competition_id' => $competition_id,
+                    'auto'           => false,
+                    'end_ts'         => $end_ts,
+                    'updated_at'     => time(),
                 );
             }
         );
 
         wp_send_json_success( array_merge(
-            array( 'state' => $this->public_state( $new_state ) ),
+            array( 'state' => $this->public_state( $new_state, $event_id ) ),
             $this->timing_payload( $timing )
         ) );
     }
@@ -685,11 +737,24 @@ class EventDisplayHandler {
 
         $state = $this->read_state( $event_id, $timing ? $timing['end_ts'] : 0 );
 
+        $payload = array(
+            'state'       => $this->public_state( $state, $event_id ),
+            'auto_switch' => (bool) get_option( 'vep_display_auto_switch_stats', 0 ),
+            // Changes when a winner changes, so screens can refresh what they show.
+            'winners_rev' => md5( (string) wp_json_encode( $this->get_cached_competition_summaries( $event_id ) ) ),
+        );
+
+        // Settings are only sent when the screen does not have the current ones.
+        $settings     = DisplaySettings::get_all( $this->event_service->get_by_id( $event_id ) );
+        $settings_rev = md5( (string) wp_json_encode( $settings ) );
+        $known_rev    = isset( $_POST['settings_rev'] ) ? sanitize_key( wp_unslash( $_POST['settings_rev'] ) ) : '';
+        if ( $known_rev !== $settings_rev ) {
+            $payload['settings']     = $settings;
+            $payload['settings_rev'] = $settings_rev;
+        }
+
         wp_send_json_success( array_merge(
-            array(
-                'state'       => $this->public_state( $state ),
-                'auto_switch' => (bool) get_option( 'vep_display_auto_switch_stats', 0 ),
-            ),
+            $payload,
             $this->timing_payload( $timing )
         ) );
     }
@@ -711,7 +776,7 @@ class EventDisplayHandler {
         if ( ! $timing || 'ended' !== $timing['phase'] || ! get_option( 'vep_display_auto_switch_stats', 0 ) ) {
             $state = $timing ? $this->read_state( $event_id, $timing['end_ts'] ) : null;
             wp_send_json_success( array_merge(
-                array( 'state' => $this->public_state( $state ) ),
+                array( 'state' => $this->public_state( $state, $event_id ) ),
                 $this->timing_payload( $timing )
             ) );
             return;
@@ -736,7 +801,6 @@ class EventDisplayHandler {
                     'gen'          => $valid ? (string) $current['gen'] : wp_generate_password( 8, false, false ),
                     'seq'          => $valid ? (int) $current['seq'] + 1 : 1,
                     'view'         => 'statistics',
-                    'winner_index' => 0,
                     'auto'         => true,
                     'end_ts'       => $end_ts,
                     'updated_at'   => time(),
@@ -749,7 +813,7 @@ class EventDisplayHandler {
         }
 
         wp_send_json_success( array_merge(
-            array( 'state' => $this->public_state( $state ) ),
+            array( 'state' => $this->public_state( $state, $event_id ) ),
             $this->timing_payload( $timing )
         ) );
     }
@@ -788,16 +852,6 @@ class EventDisplayHandler {
      *
      * @return void
      */
-    /**
-     * Flush cached competition summary for an event (call when a winner changes).
-     *
-     * @param int $event_id Event ID.
-     * @return void
-     */
-    public static function flush_competition_cache( $event_id ) {
-        delete_transient( 'vep_display_comp_summary_' . (int) $event_id );
-    }
-
     public function display_clear_state() {
         check_ajax_referer( 'vep_admin_nonce', 'nonce' );
 

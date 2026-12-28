@@ -10,6 +10,25 @@
         if (typeof vepFrontend === 'undefined' || !vepFrontend.i18n) return fallback;
         return vepFrontend.i18n[key] || fallback;
     }
+
+    /**
+     * POST to admin-ajax with a fresh security code. The one printed in the page
+     * may have expired when the page was cached or left open for a long time; it
+     * is only used when no fresh one can be fetched within a few seconds.
+     */
+    function postWithNonce(body, nonceField) {
+        const fresh = fetch(vepFrontend.ajaxUrl + '?action=vep_get_frontend_nonce', { credentials: 'same-origin', cache: 'no-store' })
+            .then(response => response.json())
+            .then(result => result.data.nonce);
+        const giveUp = new Promise(resolve => setTimeout(resolve, 5000));
+
+        return Promise.race([fresh, giveUp])
+            .catch(() => null)
+            .then(nonce => {
+                body.set(nonceField, nonce || vepFrontend.nonce);
+                return fetch(vepFrontend.ajaxUrl, { method: 'POST', body: body, credentials: 'same-origin' });
+            });
+    }
     
     // Wait for DOM to be ready
     document.addEventListener('DOMContentLoaded', function() {
@@ -691,7 +710,6 @@
 
             const formData = new FormData(form);
             formData.append('action', 'vep_update_participant');
-            formData.append('nonce', vepFrontend.nonce);
 
             const submitButton = form.querySelector('button[type="submit"]');
             const originalText = submitButton ? submitButton.textContent : '';
@@ -700,10 +718,7 @@
                 submitButton.textContent = t('submitting', 'Submitting...');
             }
 
-            fetch(vepFrontend.ajaxUrl, {
-                method: 'POST',
-                body: formData
-            })
+            postWithNonce(formData, 'nonce')
             .then(response => response.json())
             .then(data => {
                 const messageDiv = getUpdateParticipantMessageDiv(form);
@@ -875,7 +890,6 @@
             
             const formData = new FormData(form);
             formData.append('action', 'vep_register_participant');
-            formData.append('nonce', vepFrontend.nonce);
             
             // Disable submit button
             const submitButton = form.querySelector('button[type="submit"]');
@@ -886,10 +900,7 @@
             }
             
             // Send AJAX request
-            fetch(vepFrontend.ajaxUrl, {
-                method: 'POST',
-                body: formData
-            })
+            postWithNonce(formData, 'nonce')
             .then(response => response.json())
             .then(data => {
                 const messageDiv = getRegistrationMessageDiv(form);
@@ -1080,7 +1091,6 @@
                 params.append(key, value);
             }
             params.append('action', 'vep_create_agreement');
-            params.append('nonce', vepFrontend.nonce);
             
             // Disable submit button
             const submitButton = form.querySelector('button[type="submit"]');
@@ -1089,13 +1099,7 @@
             submitButton.textContent = t('creating', 'Creating...');
             
             // Send AJAX request
-            fetch(vepFrontend.ajaxUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                },
-                body: params
-            })
+            postWithNonce(params, 'nonce')
             .then(response => response.json())
             .then(data => {
                 const messageDiv = document.getElementById('vep-agreement-message');
@@ -1199,9 +1203,8 @@
             data.append('randon_key',  key);
             data.append('unsubscribe', unsubscribe ? '1' : '0');
             data.append('type',        type);
-            data.append('_wpnonce',    vepFrontend.nonce);
 
-            fetch(vepFrontend.ajaxUrl, { method: 'POST', body: data, credentials: 'same-origin' })
+            postWithNonce(data, '_wpnonce')
                 .then(function (r) { return r.json(); })
                 .then(function (res) {
                     if (activeBtn) { activeBtn.disabled = false; }
@@ -1250,11 +1253,10 @@
                 data.append('randon_key',   randonKey);
                 data.append('agreement_id', agreementId);
                 data.append('status',       select.value);
-                data.append('_wpnonce',     vepFrontend.nonce);
 
                 select.disabled = true;
 
-                fetch(vepFrontend.ajaxUrl, { method: 'POST', body: data, credentials: 'same-origin' })
+                postWithNonce(data, '_wpnonce')
                     .then(function (r) { return r.json(); })
                     .then(function (res) {
                         select.disabled = false;
@@ -1309,12 +1311,11 @@
         data.append('unsubscribe', String(unsubscribe));
         var typeSource = unsubBtn || resubBtn;
         data.append('type',        (typeSource && typeSource.getAttribute('data-unsubscribe-type')) || 'aftale-paamindelse');
-        data.append('_wpnonce',    vepFrontend.nonce);
 
         if (unsubBtn) { unsubBtn.disabled = true; }
         if (resubBtn) { resubBtn.disabled = true; }
 
-        fetch(vepFrontend.ajaxUrl, { method: 'POST', body: data, credentials: 'same-origin' })
+        postWithNonce(data, '_wpnonce')
             .then(function (r) { return r.json(); })
             .then(function (res) {
                 if (unsubBtn) { unsubBtn.disabled = false; }

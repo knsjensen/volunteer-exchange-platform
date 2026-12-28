@@ -23,7 +23,7 @@ class ParticipantRepository extends AbstractRepository {
      */
     public function get_approval_context( $participant_id ) {
         return $this->get_row(
-            "SELECT event_id, is_approved FROM {$this->table()} WHERE id = %d",
+            "SELECT event_id, is_approved, participant_number FROM {$this->table()} WHERE id = %d",
             array( $participant_id )
         );
     }
